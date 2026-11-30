@@ -13,20 +13,35 @@ Original file is located at
 # !pip install herbie-data
 
 """### Multi-Year Historical Dataset Expansion (Fast Multi-threaded Fetching)
-This script retrieves NBM text-bulletin percentiles, actual IEM climate observations, and HRRR forecast parameters for the past **5 years** over the last 14 days to expand our training data without getting bloated.
+This script retrieves NBM text-bulletin percentiles, actual IEM climate observations, and HRRR forecast parameters for the current and previous five calendar years over the last 21 days.
 """
 
 import concurrent.futures
+import argparse
+import sys
 import requests
 import pandas as pd
 import numpy as np
 import re
 import math
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import joblib
 from herbie import Herbie
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 import logging
+
+parser = argparse.ArgumentParser(description='Train or run the wind gust forecast model.')
+parser.add_argument(
+    '--mode',
+    choices=('train', 'forecast'),
+    default='train',
+    help='train: rebuild and persist models; forecast: apply persisted models to current forecasts.',
+)
+args = parser.parse_args()
+TRAINING_MODE = args.mode == 'train'
+MODEL_DIR = Path(__file__).resolve().parent.parent / 'models'
 
 # Completely silence Herbie and other verbose libraries
 logging.getLogger('herbie').setLevel(logging.ERROR)
@@ -42,6 +57,7 @@ station_coords = {
     'MSS': (44.94, -74.85),
     'PBG': (44.65, -73.47)
 }
+RRFS_ARCHIVE_START = datetime(2026, 8, 15, tzinfo=timezone.utc).date()
 
 # Dynamically define the target calendar window with 00-04z check
 now_utc = datetime.now(timezone.utc)
@@ -50,7 +66,7 @@ if now_utc.hour < 4:
 else:
     today = now_utc.date()
 
-target_days_base = [today - timedelta(days=i) for i in range(1, 15)]
+target_days_base = [today - timedelta(days=i) for i in range(1, 22)]
 
 # Dynamically generate the list of target years based on the run time (current year + 5 previous years)
 current_year = today.year
@@ -66,61 +82,76 @@ for year in years:
 # =====================================================================
 # STEP 1: Fast Multi-Threaded NBM Percentile & Deterministic Extractor
 # =====================================================================
-def fetch_nbm_day(date_target):
-    date_compact = date_target.strftime('%Y%m%d')
-    dt_str = date_target.strftime('%Y-%m-%d')
-    cycle = '01'
-    text_url = f"https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.{date_compact}/{cycle}/text/blend_nbptx.t{cycle}z"
-    records = []
+nbm_percentile_features = {
+    'G24P1': '10th (G24P1)',
+    'G24P2': '25th (G24P2)',
+    'G24P5': 'Median (G24P5)',
+    'G24P7': '75th (G24P7)',
+    'G24P9': '90th (G24P9)',
+}
 
-    try:
-        r = requests.get(text_url, timeout=5)
-        if r.status_code == 200:
-            content = r.text
-            for station in target_stations:
-                lookup_name = 'KMSS' if station == 'MSS' else station
-                station_regex = re.compile(rf"({lookup_name}\s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
-                match = station_regex.search(content)
-                if match:
-                    station_block = match.group(1)
-                    lines = station_block.split('\n')
-                    station_percentiles = {
-                        'Date': dt_str,
-                        'Station': station
-                    }
-                    for line in lines:
-                        parts = line.split()
-                        if len(parts) >= 3:
-                            param = parts[0]
-                            clean_parts = [p for p in parts if p != '|']
-                            if 'G24P1' in param and '10th (G24P1)' not in station_percentiles:
-                                station_percentiles['10th (G24P1)'] = int(clean_parts[1])
-                            elif 'G24P2' in param and '25th (G24P2)' not in station_percentiles:
-                                station_percentiles['25th (G24P2)'] = int(clean_parts[1])
-                            elif 'G24P5' in param and 'Median (G24P5)' not in station_percentiles:
-                                station_percentiles['Median (G24P5)'] = int(clean_parts[1])
-                            elif 'G24P7' in param and '75th (G24P7)' not in station_percentiles:
-                                station_percentiles['75th (G24P7)'] = int(clean_parts[1])
-                            elif 'G24P9' in param and '90th (G24P9)' not in station_percentiles:
-                                station_percentiles['90th (G24P9)'] = int(clean_parts[1])
-                            elif 'GST' in param and 'Deterministic_NBM_Gust' not in station_percentiles:
-                                try:
-                                    station_percentiles['Deterministic_NBM_Gust'] = int(clean_parts[1])
-                                except ValueError:
-                                    pass
-                    if len(station_percentiles) > 2:
-                        records.append(station_percentiles)
-    except Exception:
-        pass
+
+def parse_nbm_forecast(content, date_target, forecast_offset_days=0):
+    records = []
+    value_index = forecast_offset_days + 1
+    dt_str = date_target.strftime('%Y-%m-%d')
+
+    for station in target_stations:
+        lookup_name = 'KMSS' if station == 'MSS' else station
+        station_regex = re.compile(rf"({lookup_name}\s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
+        match = station_regex.search(content)
+        if not match:
+            continue
+
+        station_percentiles = {'Date': dt_str, 'Station': station}
+        for line in match.group(1).splitlines():
+            parts = [part for part in line.split() if part != '|']
+            if len(parts) <= value_index:
+                continue
+
+            param = parts[0]
+            feature = nbm_percentile_features.get(param)
+            if feature and feature not in station_percentiles:
+                try:
+                    station_percentiles[feature] = int(parts[value_index])
+                except ValueError:
+                    continue
+            elif forecast_offset_days == 0 and 'GST' in param and 'Deterministic_NBM_Gust' not in station_percentiles:
+                try:
+                    station_percentiles['Deterministic_NBM_Gust'] = int(parts[value_index])
+                except ValueError:
+                    continue
+
+        if all(feature in station_percentiles for feature in nbm_percentile_features.values()):
+            records.append(station_percentiles)
     return records
 
-nbm_master_list = []
-with concurrent.futures.ThreadPoolExecutor(max_workers=20) as executor:
-    results = executor.map(fetch_nbm_day, target_days)
-    for res in results:
-        nbm_master_list.extend(res)
 
-df_nbm_multi = pd.DataFrame(nbm_master_list)
+def fetch_nbm_day(date_target, forecast_offset_days=0):
+    issue_date = date_target - timedelta(days=forecast_offset_days)
+    date_compact = issue_date.strftime('%Y%m%d')
+    cycle = '01'
+    text_url = f"https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.{date_compact}/{cycle}/text/blend_nbptx.t{cycle}z"
+
+    try:
+        response = requests.get(text_url, timeout=5)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        logging.warning("Could not fetch NBM bulletin for %s: %s", issue_date.date(), exc)
+        return []
+
+    return parse_nbm_forecast(response.text, date_target, forecast_offset_days)
+
+
+if TRAINING_MODE:
+    nbm_master_list = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as executor:
+        results = executor.map(fetch_nbm_day, target_days)
+        for res in results:
+            nbm_master_list.extend(res)
+    df_nbm_multi = pd.DataFrame(nbm_master_list)
+else:
+    df_nbm_multi = pd.DataFrame()
 
 # =====================================================================
 # STEP 2: Fast Multi-Threaded Observations Extractor
@@ -173,15 +204,33 @@ def fetch_obs_day_station(args):
         'Observed_Peak_Gust_KT': obs_gust_kt
     }
 
-obs_jobs = [(day, station) for day in target_days for station in target_stations]
-obs_master_list = []
-with concurrent.futures.ThreadPoolExecutor(max_workers=25) as executor:
-    results = executor.map(fetch_obs_day_station, obs_jobs)
-    for res in results:
-        if res['Observed_Peak_Gust_KT'] is not None:
-            obs_master_list.append(res)
+if TRAINING_MODE:
+    obs_jobs = [(day, station) for day in target_days for station in target_stations]
+    obs_master_list = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=25) as executor:
+        results = executor.map(fetch_obs_day_station, obs_jobs)
+        for res in results:
+            if res['Observed_Peak_Gust_KT'] is not None:
+                obs_master_list.append(res)
+    df_obs_multi = pd.DataFrame(obs_master_list)
+else:
+    df_obs_multi = pd.DataFrame()
 
-df_obs_multi = pd.DataFrame(obs_master_list)
+# Day 3 target dates use the third daily NBM percentile column from the issue
+# cycle two calendar days earlier.
+def fetch_nbm_day3(date_target):
+    return fetch_nbm_day(date_target, forecast_offset_days=2)
+
+
+if TRAINING_MODE:
+    nbm_day3_master_list = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as executor:
+        results = executor.map(fetch_nbm_day3, target_days)
+        for res in results:
+            nbm_day3_master_list.extend(res)
+    df_nbm_day3_multi = pd.DataFrame(nbm_day3_master_list)
+else:
+    df_nbm_day3_multi = pd.DataFrame()
 
 # =====================================================================
 # STEP 3: Optimized Fast HRRR Extractor (Surface Gust & Upper Air)
@@ -243,13 +292,15 @@ def fetch_hrrr_day(cycle_dt):
         pass
     return records
 
-hrrr_master_list = []
-with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-    results = executor.map(fetch_hrrr_day, target_days)
-    for res in results:
-        hrrr_master_list.extend(res)
-
-df_hrrr_multi = pd.DataFrame(hrrr_master_list)
+if TRAINING_MODE:
+    hrrr_master_list = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        results = executor.map(fetch_hrrr_day, target_days)
+        for res in results:
+            hrrr_master_list.extend(res)
+    df_hrrr_multi = pd.DataFrame(hrrr_master_list)
+else:
+    df_hrrr_multi = pd.DataFrame()
 
 # Print simple quiet summary
 print("=== COMPILATION COMPLETE ===")
@@ -258,13 +309,28 @@ print(f"  - NBM Text Bulletin Records: {len(df_nbm_multi)}")
 print(f"  - ASOS Observation Records: {len(df_obs_multi)}")
 print(f"  - HRRR Spatial Grid Records: {len(df_hrrr_multi)}")
 
+model_bundle = {}
+if not TRAINING_MODE:
+    model_path = MODEL_DIR / 'windgust_models.joblib'
+    if model_path.exists():
+        model_bundle = joblib.load(model_path)
+        print(f"Loaded persisted training models from {model_path}.")
+    else:
+        print(f"No persisted model bundle found at {model_path}; using the live physics fallback.")
+
+    if 'day1' in model_bundle:
+        multi_model = model_bundle['day1']['model']
+        scaler_multi = model_bundle['day1']['scaler']
+        features_to_use = model_bundle['day1']['features']
+    if 'day3' in model_bundle:
+        day3_model = model_bundle['day3']['model']
+        day3_scaler = model_bundle['day3']['scaler']
+        day3_features = model_bundle['day3']['features']
+    rrfs_nudge_weight = float(model_bundle.get('rrfs_nudge_weight', 0.0))
+
 # =====================================================================
 # STEP 4: Merging Expanded Dataset & Model Training with NBM Spread & Deterministic Gust
 # =====================================================================
-import pandas as pd
-import numpy as np
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import Ridge
 
 # Diagnostic Troubleshooting Logs
 print("=== Diagnostic Dataset Verification ===")
@@ -305,11 +371,10 @@ if 'df_nbm_multi' in globals() and not df_nbm_multi.empty and not df_obs_multi.e
         print(f"Mean Absolute Error (MAE): {det_mae:.2f} KT")
         print(f"Mean Bias Error (MBE): {det_mbe:.2f} KT\n")
 
-        # Add deterministic gust and its error offset to training features
-        df_multi_train['Deterministic_NBM_Gust_Bias_Offset'] = det_bias
+        # Use the deterministic forecast as a feature, not its observation-derived error.
         features_to_use = [
             '10th (G24P1)', '25th (G24P2)', 'Median (G24P5)', '75th (G24P7)', '90th (G24P9)',
-            'NBM_Spread_90_10', 'Deterministic_NBM_Gust', 'Deterministic_NBM_Gust_Bias_Offset',
+            'NBM_Spread_90_10', 'Deterministic_NBM_Gust',
             'HRRR_Surface_Gust_KT', 'HRRR_925mb_Wind_KT', 'HRRR_850mb_Wind_KT',
             'HRRR_Lapse_Rate_0_3km_C_per_km', 'HRRR_RH_0_3km_pct'
         ]
@@ -348,18 +413,63 @@ if 'df_nbm_multi' in globals() and not df_nbm_multi.empty and not df_obs_multi.e
 else:
     print("Error compiling datasets. Ensure df_nbm_multi is loaded properly and populated.")
 
-import requests
-import pandas as pd
-import numpy as np
-import re
-import math
-import logging
-from datetime import datetime, timezone, timedelta
-from herbie import Herbie
+# Train a separate Day 3 correction from NBM features only. HRRR features are
+# intentionally excluded because they are unavailable at this forecast range.
+if 'day3_features' not in globals():
+    day3_features = [
+        '10th (G24P1)', '25th (G24P2)', 'Median (G24P5)', '75th (G24P7)', '90th (G24P9)',
+        'NBM_Spread_90_10'
+    ]
+day3_targets = ['10th (G24P1)', '25th (G24P2)', 'Median (G24P5)', '75th (G24P7)', '90th (G24P9)']
+if 'day3_model' not in globals():
+    day3_model = None
+if 'day3_scaler' not in globals():
+    day3_scaler = None
+day3_validation_model = None
+day3_validation_scaler = None
+df_day3_train = pd.DataFrame()
 
-# Suppress verbose Herbie finding logs
-logging.getLogger('herbie').setLevel(logging.ERROR)
-logging.getLogger('urllib3').setLevel(logging.ERROR)
+if not df_nbm_day3_multi.empty and not df_obs_multi.empty:
+    df_nbm_day3_multi['Date'] = df_nbm_day3_multi['Date'].astype(str)
+    df_nbm_day3_multi['Station'] = df_nbm_day3_multi['Station'].astype(str)
+    df_obs_multi['Date'] = df_obs_multi['Date'].astype(str)
+    df_obs_multi['Station'] = df_obs_multi['Station'].astype(str)
+
+    df_day3_train = pd.merge(df_nbm_day3_multi, df_obs_multi, on=['Date', 'Station'], how='inner')
+    if not df_day3_train.empty:
+        df_day3_train['NBM_Spread_90_10'] = (
+            df_day3_train['90th (G24P9)'].astype(float)
+            - df_day3_train['10th (G24P1)'].astype(float)
+        )
+        for pct in day3_targets:
+            df_day3_train[f'Bias_{pct}'] = (
+                df_day3_train['Observed_Peak_Gust_KT'] - df_day3_train[pct].astype(float)
+            )
+
+        day3_bias_columns = [f'Bias_{pct}' for pct in day3_targets]
+        df_day3_train = df_day3_train.dropna(subset=day3_features + day3_bias_columns)
+
+print(f"Lead-matched Day 3 NBM training samples: {len(df_day3_train)}")
+if len(df_day3_train) > 10:
+    X_day3_train = df_day3_train[day3_features].values
+    Y_day3_train = df_day3_train[day3_bias_columns].values
+    day3_scaler = StandardScaler()
+    X_day3_scaled = day3_scaler.fit_transform(X_day3_train)
+    day3_model = Ridge(alpha=15.0)
+    day3_model.fit(X_day3_scaled, Y_day3_train)
+    print("Successfully trained the NBM-only Day 3 Ridge model.")
+else:
+    print("Not enough lead-matched NBM samples to train the Day 3 model.")
+
+if not df_day3_train.empty:
+    day3_dates = pd.to_datetime(df_day3_train['Date'])
+    pre_rrfs_mask = day3_dates.dt.date < RRFS_ARCHIVE_START
+    df_day3_pre_rrfs = df_day3_train.loc[pre_rrfs_mask]
+    if len(df_day3_pre_rrfs) > 10:
+        day3_validation_scaler = StandardScaler()
+        X_pre_rrfs = day3_validation_scaler.fit_transform(df_day3_pre_rrfs[day3_features].values)
+        day3_validation_model = Ridge(alpha=15.0)
+        day3_validation_model.fit(X_pre_rrfs, df_day3_pre_rrfs[day3_bias_columns].values)
 
 # Get current time in UTC
 now_utc = datetime.now(timezone.utc)
@@ -406,8 +516,7 @@ for day_offset, label, fxx_range in [
                 content = r.text
                 for station in target_stations:
                     lookup_name = 'KMSS' if station == 'MSS' else station
-                    station_regex = re.compile(rf"({lookup_name}\
-s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
+                    station_regex = re.compile(rf"({lookup_name}\s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
                     match = station_regex.search(content)
                     if match:
                         station_block = match.group(1)
@@ -551,7 +660,6 @@ s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
 
         df_predict_today['Deterministic_NBM_Gust'] = df_predict_today['Deterministic_NBM_Gust'].astype(float)
         df_predict_today['NBM_Spread_90_10'] = df_predict_today['90th (G24P9)'].astype(float) - df_predict_today['10th (G24P1)'].astype(float)
-        df_predict_today['Deterministic_NBM_Gust_Bias_Offset'] = 0.0
 
         corrected_results = []
 
@@ -629,6 +737,284 @@ s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
 
         df_live_corrected = pd.DataFrame(corrected_results)
         print(f"\n--- RAW vs AI-ADJUSTED PERCENTILES & DET GUST ({label}: {target_str}) ---")
-        display(df_live_corrected)
+        print(df_live_corrected.to_string(index=False))
     else:
         print("Live predictive data is incomplete for this day (missing live NBM or live HRRR arrays).")
+
+# Day 3 is trained from NBM only; RRFS is calibrated as a separate post-model nudge.
+def fetch_rrfs_day3_hour(job):
+    target_date, fxx = job
+    issue_dt = target_date - timedelta(days=2)
+    H = Herbie(issue_dt.strftime('%Y-%m-%d 00:00'), model='rrfs', product='2d', fxx=fxx, verbose=False)
+    ds_gust = H.xarray("GUST:surface")
+    lat_name = next((name for name in ['latitude', 'lat'] if name in ds_gust.coords))
+    lon_name = next((name for name in ['longitude', 'lon'] if name in ds_gust.coords))
+    grid_lats = ds_gust[lat_name].values
+    grid_lons = ds_gust[lon_name].values
+    if np.any(grid_lons > 180):
+        grid_lons = np.where(grid_lons > 180, grid_lons - 360, grid_lons)
+
+    gusts_by_station = {}
+    for station, (lat, lon) in station_coords.items():
+        dist_sq = (grid_lats - lat)**2 + (grid_lons - lon)**2
+        flat_idx = np.argmin(dist_sq)
+        r_idx, c_idx = np.unravel_index(flat_idx, dist_sq.shape)
+        gusts_by_station[station] = float(ds_gust['gust'].values[r_idx, c_idx]) * 1.94384
+
+    return target_date.strftime('%Y-%m-%d'), fxx, gusts_by_station
+
+
+def collect_rrfs_day3_peaks(target_dates, label):
+    fxx_range = range(49, 73)
+    jobs = [(target_date, fxx) for target_date in target_dates for fxx in fxx_range]
+    hourly_gusts = {}
+    failures = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        futures = {executor.submit(fetch_rrfs_day3_hour, job): job for job in jobs}
+        for future in concurrent.futures.as_completed(futures):
+            target_date, fxx = futures[future]
+            try:
+                date_str, forecast_hour, gusts_by_station = future.result()
+            except Exception as exc:
+                failures.append((target_date, fxx, exc))
+                continue
+            hourly_gusts.setdefault(date_str, {})[forecast_hour] = gusts_by_station
+
+    records = []
+    for target_date in target_dates:
+        date_str = target_date.strftime('%Y-%m-%d')
+        date_gusts = hourly_gusts.get(date_str, {})
+        if any(fxx not in date_gusts for fxx in fxx_range):
+            continue
+
+        for station in target_stations:
+            peak_fxx = max(fxx_range, key=lambda fxx: date_gusts[fxx][station])
+            records.append({
+                'Date': date_str,
+                'Station': station,
+                'RRFS_Peak_Gust_KT': date_gusts[peak_fxx][station],
+                'Peak_Forecast_Hour': f'F{peak_fxx:02d}'
+            })
+
+    if failures:
+        print(f"{label}: {len(failures)} of {len(jobs)} RRFS forecast-hour downloads failed.")
+        for target_date, fxx, exc in failures[:5]:
+            print(f"  {target_date:%Y-%m-%d} F{fxx:02d}: {exc}")
+    print(f"{label}: complete RRFS Day 3 station forecasts for {len(records) // len(target_stations)} dates.")
+    return pd.DataFrame(records)
+
+
+if TRAINING_MODE:
+    rrfs_history_dates = [
+        target_date for target_date in target_days
+        if target_date.date() >= RRFS_ARCHIVE_START + timedelta(days=2)
+        and target_date.date() <= today
+    ]
+    df_rrfs_day3_history = collect_rrfs_day3_peaks(rrfs_history_dates, "RRFS historical verification")
+    rrfs_nudge_weight = 0.0
+else:
+    df_rrfs_day3_history = pd.DataFrame()
+if (
+    day3_validation_model is not None
+    and day3_validation_scaler is not None
+    and not df_rrfs_day3_history.empty
+):
+    day3_eval_dates = pd.to_datetime(df_day3_train['Date']).dt.date
+    day3_eval_rows = df_day3_train.loc[
+        day3_eval_dates >= RRFS_ARCHIVE_START + timedelta(days=2)
+    ].copy()
+    if not day3_eval_rows.empty:
+        eval_predictions = day3_validation_model.predict(
+            day3_validation_scaler.transform(day3_eval_rows[day3_features].values)
+        )
+        day3_eval_rows['NBM_ML_Median_KT'] = (
+            day3_eval_rows['Median (G24P5)'].astype(float)
+            + np.clip(eval_predictions[:, 2], -12.0, 12.0)
+        )
+        df_rrfs_backtest = pd.merge(
+            day3_eval_rows[['Date', 'Station', 'Observed_Peak_Gust_KT', 'NBM_ML_Median_KT']],
+            df_rrfs_day3_history[['Date', 'Station', 'RRFS_Peak_Gust_KT']],
+            on=['Date', 'Station'],
+            how='inner'
+        )
+        backtest_dates = sorted(df_rrfs_backtest['Date'].unique())
+        split_idx = int(len(backtest_dates) * 0.7)
+
+        if split_idx >= 8 and len(backtest_dates) - split_idx >= 5:
+            calibration_dates = set(backtest_dates[:split_idx])
+            validation_dates = set(backtest_dates[split_idx:])
+            calibration = df_rrfs_backtest[df_rrfs_backtest['Date'].isin(calibration_dates)]
+            validation = df_rrfs_backtest[df_rrfs_backtest['Date'].isin(validation_dates)]
+
+            calibration_delta = (
+                calibration['RRFS_Peak_Gust_KT'] - calibration['NBM_ML_Median_KT']
+            ).to_numpy()
+            calibration_error = (
+                calibration['Observed_Peak_Gust_KT'] - calibration['NBM_ML_Median_KT']
+            ).to_numpy()
+            denominator = float(np.dot(calibration_delta, calibration_delta))
+            if denominator > 0:
+                candidate_weight = float(np.clip(
+                    np.dot(calibration_delta, calibration_error) / denominator,
+                    0.0,
+                    1.0
+                ))
+                validation_delta = (
+                    validation['RRFS_Peak_Gust_KT'] - validation['NBM_ML_Median_KT']
+                ).to_numpy()
+                baseline_mae = float(np.mean(np.abs(
+                    validation['Observed_Peak_Gust_KT'] - validation['NBM_ML_Median_KT']
+                )))
+                nudged_mae = float(np.mean(np.abs(
+                    validation['Observed_Peak_Gust_KT']
+                    - (validation['NBM_ML_Median_KT'] + candidate_weight * validation_delta)
+                )))
+                if candidate_weight > 0 and nudged_mae < baseline_mae:
+                    rrfs_nudge_weight = candidate_weight
+                    print(
+                        f"RRFS nudge passed held-out validation "
+                        f"(weight={rrfs_nudge_weight:.2f}, median MAE "
+                        f"{baseline_mae:.2f} -> {nudged_mae:.2f} KT)."
+                    )
+                else:
+                    print(
+                        f"RRFS nudge not applied: held-out median MAE did not improve "
+                        f"({baseline_mae:.2f} vs {nudged_mae:.2f} KT)."
+                    )
+        else:
+            print("RRFS nudge not applied: fewer than 13 complete validation dates.")
+else:
+    print("RRFS nudge not applied: insufficient pre-RRFS NBM training or RRFS verification data.")
+
+if TRAINING_MODE:
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    bundle = {
+        'trained_at': datetime.now(timezone.utc).isoformat(),
+        'rrfs_nudge_weight': rrfs_nudge_weight,
+    }
+    if 'multi_model' in globals() and 'scaler_multi' in globals() and 'features_to_use' in globals():
+        bundle['day1'] = {
+            'model': multi_model,
+            'scaler': scaler_multi,
+            'features': features_to_use,
+        }
+    if day3_model is not None and day3_scaler is not None:
+        bundle['day3'] = {
+            'model': day3_model,
+            'scaler': day3_scaler,
+            'features': day3_features,
+        }
+    model_path = MODEL_DIR / 'windgust_models.joblib'
+    joblib.dump(bundle, model_path)
+    print(f"Persisted trained models to {model_path}.")
+    sys.exit(0)
+
+day3_target_dt = base_dt + timedelta(days=2)
+day3_target_str = day3_target_dt.strftime('%Y-%m-%d')
+print(f"\n--- Gathering lead-matched NBM Day 3 forecast for {day3_target_str} ---")
+df_live_nbm_day3 = pd.DataFrame(fetch_nbm_day(day3_target_dt, forecast_offset_days=2))
+if not df_live_nbm_day3.empty:
+    df_live_nbm_day3['NBM_Spread_90_10'] = (
+        df_live_nbm_day3['90th (G24P9)'].astype(float)
+        - df_live_nbm_day3['10th (G24P1)'].astype(float)
+    )
+
+print(f"--- Gathering RRFS Day 3 forecast for {day3_target_str} (F49-F72) ---")
+df_rrfs_day3_live = collect_rrfs_day3_peaks([day3_target_dt], "Live RRFS Day 3")
+rrfs_live_by_station = (
+    df_rrfs_day3_live.set_index('Station').to_dict('index')
+    if not df_rrfs_day3_live.empty else {}
+)
+
+live_day3_predictions = {}
+day3_nbm_by_station = (
+    df_live_nbm_day3.set_index('Station').to_dict('index')
+    if not df_live_nbm_day3.empty else {}
+)
+if day3_model is not None and not df_live_nbm_day3.empty:
+    missing_features = set(day3_features) - set(df_live_nbm_day3.columns)
+    if missing_features:
+        print(f"Cannot apply the Day 3 NBM model; missing features: {sorted(missing_features)}")
+    else:
+        model_rows = df_live_nbm_day3.dropna(subset=day3_features)
+        live_day3_biases = day3_model.predict(
+            day3_scaler.transform(model_rows[day3_features].values)
+        )
+        live_day3_predictions = {
+            row['Station']: live_day3_biases[idx]
+            for idx, (_, row) in enumerate(model_rows.iterrows())
+        }
+elif df_live_nbm_day3.empty:
+    print("No lead-matched NBM Day 3 data; only raw RRFS values can be reported.")
+else:
+    print("No trained NBM-only Day 3 model; AI corrections are unavailable.")
+
+day3_results = []
+percentile_labels = ['10th', '25th', 'Median', '75th', '90th']
+for station in target_stations:
+    row = day3_nbm_by_station.get(station)
+    predicted_bias = live_day3_predictions.get(station)
+    has_complete_nbm = row is not None and all(pd.notna(row.get(pct)) for pct in day3_targets)
+    result = {
+        'Station': station,
+        'Forecast_Date': day3_target_str,
+    }
+
+    if has_complete_nbm:
+        raw_percentiles = [float(row[pct]) for pct in day3_targets]
+        for idx, label in enumerate(percentile_labels):
+            result[f'Raw_{label}_KT'] = round(raw_percentiles[idx], 1)
+
+    if has_complete_nbm and predicted_bias is not None:
+        adjusted_percentiles = [
+            max(0.0, raw + float(np.clip(predicted_bias[idx], -12.0, 12.0)))
+            for idx, raw in enumerate(raw_percentiles)
+        ]
+        rrfs_station = rrfs_live_by_station.get(station)
+        if rrfs_nudge_weight > 0 and rrfs_station is not None:
+            nudge = float(np.clip(
+                rrfs_nudge_weight * (rrfs_station['RRFS_Peak_Gust_KT'] - adjusted_percentiles[2]),
+                -8.0,
+                8.0
+            ))
+        else:
+            nudge = 0.0
+
+        for idx, label in enumerate(percentile_labels):
+            result[f'AI_Adjusted_{label}_KT'] = round(adjusted_percentiles[idx], 1)
+            if nudge:
+                result[f'RRFS_Nudged_{label}_KT'] = round(max(0.0, adjusted_percentiles[idx] + nudge), 1)
+
+    rrfs_station = rrfs_live_by_station.get(station)
+    if rrfs_station is not None:
+        result['RRFS_Peak_Gust_KT'] = round(rrfs_station['RRFS_Peak_Gust_KT'], 1)
+        result['RRFS_Peak_Forecast_Hour'] = rrfs_station['Peak_Forecast_Hour']
+    day3_results.append(result)
+
+if rrfs_nudge_weight == 0:
+    print("RRFS is shown as a separate reference; no RRFS nudge was validated.")
+print(f"Day 3 forecast (NBM-only ML correction; RRFS nudge weight={rrfs_nudge_weight:.2f}):")
+print(pd.DataFrame(day3_results).to_string(index=False))
+
+if TRAINING_MODE:
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    bundle = {
+        'trained_at': datetime.now(timezone.utc).isoformat(),
+        'rrfs_nudge_weight': rrfs_nudge_weight,
+    }
+    if 'multi_model' in globals() and 'scaler_multi' in globals() and 'features_to_use' in globals():
+        bundle['day1'] = {
+            'model': multi_model,
+            'scaler': scaler_multi,
+            'features': features_to_use,
+        }
+    if day3_model is not None and day3_scaler is not None:
+        bundle['day3'] = {
+            'model': day3_model,
+            'scaler': day3_scaler,
+            'features': day3_features,
+        }
+    model_path = MODEL_DIR / 'windgust_models.joblib'
+    joblib.dump(bundle, model_path)
+    print(f"Persisted trained models to {model_path}.")

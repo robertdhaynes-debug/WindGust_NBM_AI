@@ -1,2 +1,45 @@
 # WindGust_NBM_AI
 Trains basic machine learning with HRRR and NBM in order to suggest tweaks to current NBM wind gust forecasts at BTV climate sites
+
+## Run the Python forecast script
+
+Use Python 3.10 or newer in a virtual environment, then install the project
+dependencies:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Run the script from the repository root:
+
+```sh
+python -m scripts.windgusttraining
+```
+
+To rebuild and persist the weekly training models:
+
+```sh
+python -m scripts.windgusttraining --mode train
+```
+
+To apply persisted models to the next daily forecast without retraining:
+
+```sh
+python -m scripts.windgusttraining --mode forecast
+```
+
+The repository's GitHub Actions workflows run training weekly and forecast
+generation daily. Training commits the `models/windgust_models.joblib` bundle;
+the forecast job checks out the repository with that latest bundle and does not
+run the historical training downloads.
+
+The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar
+days in the current and previous five years to train its Day 1–2 correction
+model. Day 3 uses a separate NBM-only correction trained at the matching
+forecast lead. RRFS is evaluated as a separate, bounded nudge and is applied
+only when a time-ordered held-out check improves the NBM-only median forecast;
+otherwise its raw peak gust is shown separately. The script requires internet
+access and may take a while because of the weather data it downloads. This is a
+full data run, not a lightweight smoke test.

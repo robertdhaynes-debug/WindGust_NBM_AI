@@ -1,5 +1,8 @@
 herbie-data
+joblib
 metpy
 numpy
 pandas
+requests
+scikit-learn
 xarray

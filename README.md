@@ -37,8 +37,11 @@ run the historical training downloads.
 
 The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar
 days in the current and previous five years to train its Day 1–2 correction
-model. Day 3 uses a separate NBM-only correction trained at the matching
-forecast lead. RRFS is evaluated as a separate, bounded nudge and is applied
+model. When a live deterministic NBM gust exceeds 25 kt, the forecast uses a
+separate Day 1–2 model that gives twice the weight to historical cases above
+that threshold; otherwise it uses the general model. Day 3 uses a separate
+NBM-only correction trained at the matching forecast lead. RRFS is evaluated
+as a separate, bounded nudge and is applied
 only when a time-ordered held-out check improves the NBM-only median forecast;
 otherwise its raw peak gust is shown separately. The script requires internet
 access and may take a while because of the weather data it downloads. This is a

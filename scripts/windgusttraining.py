@@ -58,6 +58,8 @@ station_coords = {
     'PBG': (44.65, -73.47)
 }
 RRFS_ARCHIVE_START = datetime(2026, 8, 15, tzinfo=timezone.utc).date()
+HIGH_WIND_THRESHOLD_KT = 25.0
+HIGH_WIND_SAMPLE_WEIGHT = 2.0
 
 # Dynamically define the target calendar window with 00-04z check
 now_utc = datetime.now(timezone.utc)
@@ -310,6 +312,7 @@ print(f"  - ASOS Observation Records: {len(df_obs_multi)}")
 print(f"  - HRRR Spatial Grid Records: {len(df_hrrr_multi)}")
 
 model_bundle = {}
+high_wind_model = None
 if not TRAINING_MODE:
     model_path = MODEL_DIR / 'windgust_models.joblib'
     if model_path.exists():
@@ -322,6 +325,7 @@ if not TRAINING_MODE:
         multi_model = model_bundle['day1']['model']
         scaler_multi = model_bundle['day1']['scaler']
         features_to_use = model_bundle['day1']['features']
+        high_wind_model = model_bundle['day1'].get('high_wind_model')
     if 'day3' in model_bundle:
         day3_model = model_bundle['day3']['model']
         day3_scaler = model_bundle['day3']['scaler']
@@ -404,10 +408,36 @@ if 'df_nbm_multi' in globals() and not df_nbm_multi.empty and not df_obs_multi.e
         scaler_multi = StandardScaler()
         X_scaled_multi = scaler_multi.fit_transform(X_multi_train)
 
-        # Fit Ridge regression on expanded data
+        # Keep a general model for ordinary forecasts.
         multi_model = Ridge(alpha=15.0)
         multi_model.fit(X_scaled_multi, Y_multi_train)
-        print("Successfully trained expanded Ridge Model incorporating Deterministic Factors!")
+        print("Successfully trained the general Day 1-2 Ridge model.")
+
+        high_wind_model = None
+        if 'Deterministic_NBM_Gust' in df_multi_train.columns:
+            high_wind_mask = (
+                df_multi_train['Deterministic_NBM_Gust'] > HIGH_WIND_THRESHOLD_KT
+            ).to_numpy()
+            if high_wind_mask.sum() > 10:
+                sample_weights = np.where(high_wind_mask, HIGH_WIND_SAMPLE_WEIGHT, 1.0)
+                high_wind_model = Ridge(alpha=15.0)
+                high_wind_model.fit(
+                    X_scaled_multi,
+                    Y_multi_train,
+                    sample_weight=sample_weights
+                )
+                print(
+                    f"Trained a high-wind Day 1-2 model with "
+                    f"{int(high_wind_mask.sum())} historical samples above "
+                    f"{HIGH_WIND_THRESHOLD_KT:.0f} KT weighted "
+                    f"{HIGH_WIND_SAMPLE_WEIGHT:.1f}x; it is selected only when "
+                    "the live deterministic NBM gust exceeds the threshold."
+                )
+            else:
+                print(
+                    f"Not enough historical samples above {HIGH_WIND_THRESHOLD_KT:.0f} KT "
+                    "to train the high-wind model; using the general model for all forecasts."
+                )
     else:
         print("Not enough merged samples for a robust model. Check data overlap.")
 else:
@@ -668,6 +698,19 @@ for day_offset, label, fxx_range in [
             X_live = df_predict_today[active_features].values
             X_live_scaled = scaler_multi.transform(X_live)
             predicted_bias = multi_model.predict(X_live_scaled)
+            high_wind_mask = (
+                df_predict_today['Deterministic_NBM_Gust'].to_numpy()
+                > HIGH_WIND_THRESHOLD_KT
+            )
+            if high_wind_model is not None and high_wind_mask.any():
+                predicted_bias[high_wind_mask] = high_wind_model.predict(
+                    X_live_scaled[high_wind_mask]
+                )
+                print(
+                    f"Using the high-wind model for {int(high_wind_mask.sum())} "
+                    f"station(s) with deterministic NBM gusts above "
+                    f"{HIGH_WIND_THRESHOLD_KT:.0f} KT."
+                )
 
             for idx, row in df_predict_today.iterrows():
                 station = row['Station']
@@ -899,6 +942,8 @@ if TRAINING_MODE:
             'scaler': scaler_multi,
             'features': features_to_use,
         }
+        if high_wind_model is not None:
+            bundle['day1']['high_wind_model'] = high_wind_model
     if day3_model is not None and day3_scaler is not None:
         bundle['day3'] = {
             'model': day3_model,

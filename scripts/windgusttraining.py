@@ -99,14 +99,18 @@ def parse_nbm_forecast(content, date_target, forecast_offset_days=0):
     dt_str = date_target.strftime('%Y-%m-%d')
 
     for station in target_stations:
-        lookup_name = 'KMSS' if station == 'MSS' else station
-        station_regex = re.compile(rf"({lookup_name}\s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
+        lookup_name = f'K{station}'
+        station_regex = re.compile(
+            rf"^[ \t]*{re.escape(lookup_name)}[ \t]+NBM\b.*?"
+            rf"(?=^[ \t]*[A-Z0-9]{{3,6}}[ \t]+NBM\b|\Z)",
+            re.MULTILINE | re.DOTALL,
+        )
         match = station_regex.search(content)
         if not match:
             continue
 
         station_percentiles = {'Date': dt_str, 'Station': station}
-        for line in match.group(1).splitlines():
+        for line in match.group().splitlines():
             parts = [part for part in line.split() if part != '|']
             if len(parts) <= value_index:
                 continue

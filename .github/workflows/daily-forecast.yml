@@ -25,4 +25,4 @@ jobs:
       - name: Apply persisted models
         run: |
           set -o pipefail
-          python -m scripts.windgusttraining --mode forecast | tee "$GITHUB_STEP_SUMMARY"
+          python -m scripts.windgusttraining --mode forecast --model-scope shared | tee "$GITHUB_STEP_SUMMARY"

@@ -39,9 +39,20 @@ parser.add_argument(
     default='train',
     help='train: rebuild and persist models; forecast: apply persisted models to current forecasts.',
 )
+parser.add_argument(
+    '--model-scope',
+    choices=('local', 'shared'),
+    default='local',
+    help='local: use an ignored local model bundle; shared: use the repository model bundle.',
+)
 args = parser.parse_args()
 TRAINING_MODE = args.mode == 'train'
 MODEL_DIR = Path(__file__).resolve().parent.parent / 'models'
+MODEL_PATH = MODEL_DIR / (
+    'windgust_models.local.joblib'
+    if args.model_scope == 'local'
+    else 'windgust_models.joblib'
+)
 
 # Completely silence Herbie and other verbose libraries
 logging.getLogger('herbie').setLevel(logging.ERROR)
@@ -318,12 +329,11 @@ print(f"  - HRRR Spatial Grid Records: {len(df_hrrr_multi)}")
 model_bundle = {}
 high_wind_model = None
 if not TRAINING_MODE:
-    model_path = MODEL_DIR / 'windgust_models.joblib'
-    if model_path.exists():
-        model_bundle = joblib.load(model_path)
-        print(f"Loaded persisted training models from {model_path}.")
+    if MODEL_PATH.exists():
+        model_bundle = joblib.load(MODEL_PATH)
+        print(f"Loaded persisted training models from {MODEL_PATH}.")
     else:
-        print(f"No persisted model bundle found at {model_path}; using the live physics fallback.")
+        print(f"No persisted model bundle found at {MODEL_PATH}; using the live physics fallback.")
 
     if 'day1' in model_bundle:
         multi_model = model_bundle['day1']['model']
@@ -954,9 +964,8 @@ if TRAINING_MODE:
             'scaler': day3_scaler,
             'features': day3_features,
         }
-    model_path = MODEL_DIR / 'windgust_models.joblib'
-    joblib.dump(bundle, model_path)
-    print(f"Persisted trained models to {model_path}.")
+    joblib.dump(bundle, MODEL_PATH)
+    print(f"Persisted trained models to {MODEL_PATH}.")
     sys.exit(0)
 
 day3_target_dt = base_dt + timedelta(days=2)
@@ -1064,6 +1073,5 @@ if TRAINING_MODE:
             'scaler': day3_scaler,
             'features': day3_features,
         }
-    model_path = MODEL_DIR / 'windgust_models.joblib'
-    joblib.dump(bundle, model_path)
-    print(f"Persisted trained models to {model_path}.")
+    joblib.dump(bundle, MODEL_PATH)
+    print(f"Persisted trained models to {MODEL_PATH}.")

@@ -23,7 +23,7 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Train and persist models
-        run: python -m scripts.windgusttraining --mode train
+        run: python -m scripts.windgusttraining --mode train --model-scope shared
 
       - name: Commit model bundle
         run: |

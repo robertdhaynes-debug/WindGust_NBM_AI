@@ -18,22 +18,27 @@ Run the script from the repository root:
 python -m scripts.windgusttraining
 ```
 
-To rebuild and persist the weekly training models:
+To rebuild and persist a local training bundle (ignored by Git):
 
 ```sh
 python -m scripts.windgusttraining --mode train
 ```
 
-To apply persisted models to the next daily forecast without retraining:
+Local commands use `models/windgust_models.local.joblib` by default, so local
+training does not alter the shared bundle committed by GitHub Actions. To use
+the shared repository bundle explicitly, pass `--model-scope shared`.
+
+To apply the local persisted models to a forecast without retraining:
 
 ```sh
 python -m scripts.windgusttraining --mode forecast
 ```
 
 The repository's GitHub Actions workflows run training weekly and forecast
-generation daily. Training commits the `models/windgust_models.joblib` bundle;
-the forecast job checks out the repository with that latest bundle and does not
-run the historical training downloads.
+generation daily. Both workflows use the shared
+`models/windgust_models.joblib` bundle; training commits it, and the forecast
+job checks out that latest bundle without running the historical training
+downloads.
 
 The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar
 days in the current and previous five years to train its Day 1–2 correction

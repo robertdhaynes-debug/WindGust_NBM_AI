@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Arial, sans-serif;
+        color: #172033;
+        background: #f3f6fb;
+      }
+      body {
+        margin: 0;
+      }
+      header {
+        padding: 2rem clamp(1rem, 5vw, 4rem);
+        color: white;
+        background: linear-gradient(120deg, #123b68, #167d9a);
+      }
+      header h1 {
+        margin: 0 0 .4rem;
+        font-size: clamp(1.6rem, 4vw, 2.4rem);
+      }
+      header p {
+        margin: 0;
+        opacity: .86;
+      }
+      main {
+        max-width: 1200px;
+        margin: 1.5rem auto;
+        padding: 0 1rem 2rem;
+      }
+      .day-card {
+        margin: 1rem 0;
+        overflow: hidden;
+        border: 1px solid #dce3ed;
+        border-radius: 12px;
+        background: white;
+        box-shadow: 0 4px 14px rgb(22 43 77 / 6%);
+      }
+      .day-card h2 {
+        margin: 0;
+        padding: 1rem 1.2rem;
+        font-size: 1.1rem;
+        background: #eaf1f8;
+      }
+      .table-scroll {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        white-space: nowrap;
+      }
+      th, td {
+        padding: .7rem .85rem;
+        border-bottom: 1px solid #e8edf3;
+        text-align: left;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: #f8fafc;
+        font-size: .82rem;
+      }
+      tbody tr:last-child td {
+        border-bottom: 0;
+      }
+      .empty {
+        padding: 2rem;
+        border-radius: 12px;
+        background: white;
+      }
+      .updated {
+        color: #5a6678;
+        font-size: .9rem;
+      }
+      footer {
+        padding: 1rem;
+        color: #657187;
+        text-align: center;
+        font-size: .8rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Wind Gust Forecast</h1>
+      <p id="updated" class="updated">Loading forecast…</p>
+    </header>
+    <main id="forecast"></main>
+    <footer>Forecast values are in knots (kt).</footer>
+    <script>
+      const forecastPayload = <?!= forecastJson ?>;
+      const root = document.getElementById('forecast');
+      const updated = document.getElementById('updated');
+
+      function cell(tagName, value) {
+        const element = document.createElement(tagName);
+        element.textContent = value === null || value === undefined || value === ''
+          ? '—'
+          : String(value);
+        return element;
+      }
+
+      function renderTable(day, rows) {
+        const card = document.createElement('section');
+        card.className = 'day-card';
+        const date = rows[0].Forecast_Date || '';
+        const title = document.createElement('h2');
+        title.textContent = `Day ${day}${date ? ` · ${date}` : ''}`;
+        card.appendChild(title);
+
+        const keys = [...new Set(rows.flatMap(row => Object.keys(row)))];
+        const columns = ['Station', ...keys.filter(key => (
+          key !== 'Station' && key !== 'Forecast_Date' && key !== 'Forecast_Day'
+        ))];
+        const scroll = document.createElement('div');
+        scroll.className = 'table-scroll';
+        const table = document.createElement('table');
+        const head = document.createElement('thead');
+        const headerRow = document.createElement('tr');
+        columns.forEach(column => headerRow.appendChild(cell('th', column.replace(/_/g, ' '))));
+        head.appendChild(headerRow);
+        table.appendChild(head);
+
+        const body = document.createElement('tbody');
+        rows.forEach(row => {
+          const tableRow = document.createElement('tr');
+          columns.forEach(column => tableRow.appendChild(cell('td', row[column])));
+          body.appendChild(tableRow);
+        });
+        table.appendChild(body);
+        scroll.appendChild(table);
+        card.appendChild(scroll);
+        root.appendChild(card);
+      }
+
+      if (!forecastPayload || !Array.isArray(forecastPayload.forecasts)) {
+        root.appendChild(cell('p', 'No forecast has been published yet.'));
+      } else {
+        const timestamp = forecastPayload.generated_at_utc
+          ? new Date(forecastPayload.generated_at_utc).toLocaleString()
+          : 'unknown';
+        updated.textContent = `Last updated: ${timestamp}`;
+
+        [1, 2, 3].forEach(day => {
+          const rows = forecastPayload.forecasts.filter(row => row.Forecast_Day === day);
+          if (rows.length) renderTable(day, rows);
+        });
+        if (!root.childElementCount) {
+          root.appendChild(cell('p', 'No station forecast rows are available.'));
+        }
+      }
+    </script>
+  </body>
+</html>

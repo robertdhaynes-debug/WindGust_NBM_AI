@@ -40,19 +40,24 @@ generation daily. Both workflows use the shared
 job checks out that latest bundle without running the historical training
 downloads.
 
-## Send forecast rows to Google Apps Script
+## Publish a forecast dashboard with Google Apps Script
 
-The daily forecast workflow can POST structured Day 1–3 station rows to an
-Apps Script web app. Copy [google-apps-script/Code.gs](./google-apps-script/Code.gs)
-into your Apps Script project, then set the `SPREADSHEET_ID` and
-`WEBHOOK_TOKEN` script properties under **Project Settings**. Deploy it as a
-Web app that executes as you and is accessible to anyone with the URL; the
-token is checked by the script before it writes to the sheet.
+The daily forecast workflow POSTs structured Day 1–3 station rows to an Apps
+Script web app. In your Apps Script project, add the contents of
+[Code.gs](./google-apps-script/Code.gs) and [Index.html](./google-apps-script/Index.html).
+Under **Project Settings → Script Properties**, add a long, random
+`WEBHOOK_TOKEN`. No spreadsheet ID is needed: the app stores the latest
+forecast in script properties and renders it as a website.
+
+Deploy the project as a **Web app** that executes as you and is accessible to
+anyone with the URL. The deployed URL serves the dashboard on GET and accepts
+forecast updates on POST. The POST requires the token; the dashboard displays
+the latest forecast without retaining a history.
 
 In the repository's **Settings → Secrets and variables → Actions**, add:
 
 - `APPS_SCRIPT_WEBHOOK_URL`: the deployed web app URL.
-- `APPS_SCRIPT_TOKEN`: the same long, random token set in Apps Script.
+- `APPS_SCRIPT_TOKEN`: the same token set in Apps Script.
 
 When both secrets are set, the daily workflow sends the forecast rows and
 checks the Apps Script JSON response. If neither secret is set, delivery is

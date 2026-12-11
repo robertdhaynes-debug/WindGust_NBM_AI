@@ -18,6 +18,7 @@ This script retrieves NBM text-bulletin percentiles, actual IEM climate observat
 
 import concurrent.futures
 import argparse
+import json
 import sys
 import requests
 import pandas as pd
@@ -45,8 +46,15 @@ parser.add_argument(
     default='local',
     help='local: use an ignored local model bundle; shared: use the repository model bundle.',
 )
+parser.add_argument(
+    '--output-json',
+    type=Path,
+    help='write structured forecast rows to this JSON file (forecast mode only).',
+)
 args = parser.parse_args()
 TRAINING_MODE = args.mode == 'train'
+if TRAINING_MODE and args.output_json:
+    parser.error('--output-json can only be used with --mode forecast.')
 MODEL_DIR = Path(__file__).resolve().parent.parent / 'models'
 MODEL_PATH = MODEL_DIR / (
     'windgust_models.local.joblib'
@@ -529,6 +537,8 @@ else:
 cycle_dt = base_dt.replace(hour=0, minute=0, second=0, microsecond=0)
 cycle_str = cycle_dt.strftime('%Y-%m-%d %H:00')
 
+forecast_rows = []
+
 # Run live predictions for both Day 1 (using fxx 1-24) and Day 2 (using fxx 25-48 of same run)
 for day_offset, label, fxx_range in [
     (0, "Day 1 (Today)", range(1, 25)),
@@ -795,6 +805,14 @@ for day_offset, label, fxx_range in [
         df_live_corrected = pd.DataFrame(corrected_results)
         print(f"\n--- RAW vs AI-ADJUSTED PERCENTILES & DET GUST ({label}: {target_str}) ---")
         print(df_live_corrected.to_string(index=False))
+        forecast_rows.extend(
+            {
+                'Forecast_Date': target_str,
+                'Forecast_Day': day_offset + 1,
+                **row,
+            }
+            for row in corrected_results
+        )
     else:
         print("Live predictive data is incomplete for this day (missing live NBM or live HRRR arrays).")
 
@@ -1017,6 +1035,7 @@ for station in target_stations:
     result = {
         'Station': station,
         'Forecast_Date': day3_target_str,
+        'Forecast_Day': 3,
     }
 
     if has_complete_nbm:
@@ -1054,6 +1073,19 @@ if rrfs_nudge_weight == 0:
     print("RRFS is shown as a separate reference; no RRFS nudge was validated.")
 print(f"Day 3 forecast (NBM-only ML correction; RRFS nudge weight={rrfs_nudge_weight:.2f}):")
 print(pd.DataFrame(day3_results).to_string(index=False))
+
+forecast_rows.extend(day3_results)
+if args.output_json:
+    args.output_json.parent.mkdir(parents=True, exist_ok=True)
+    generated_at = datetime.now(timezone.utc).isoformat()
+    payload = {
+        'generated_at_utc': generated_at,
+        'forecasts': forecast_rows,
+    }
+    with args.output_json.open('w', encoding='utf-8') as output_file:
+        json.dump(payload, output_file, indent=2, allow_nan=False)
+        output_file.write('\n')
+    print(f"Wrote structured forecast JSON to {args.output_json}.")
 
 if TRAINING_MODE:
     MODEL_DIR.mkdir(parents=True, exist_ok=True)

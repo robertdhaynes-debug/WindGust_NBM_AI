@@ -25,4 +25,32 @@ jobs:
       - name: Apply persisted models
         run: |
           set -o pipefail
-          python -m scripts.windgusttraining --mode forecast --model-scope shared | tee "$GITHUB_STEP_SUMMARY"
+          python -m scripts.windgusttraining \
+            --mode forecast \
+            --model-scope shared \
+            --output-json forecast-payload.json | tee "$GITHUB_STEP_SUMMARY"
+
+      - name: Send forecast rows to Google Apps Script
+        env:
+          APPS_SCRIPT_WEBHOOK_URL: ${{ secrets.APPS_SCRIPT_WEBHOOK_URL }}
+          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPS_SCRIPT_WEBHOOK_URL" && -z "$APPS_SCRIPT_TOKEN" ]]; then
+            echo "::notice::Apps Script webhook is not configured; forecast rows were not sent."
+            exit 0
+          fi
+          if [[ -z "$APPS_SCRIPT_WEBHOOK_URL" || -z "$APPS_SCRIPT_TOKEN" ]]; then
+            echo "::error::Set both APPS_SCRIPT_WEBHOOK_URL and APPS_SCRIPT_TOKEN repository secrets."
+            exit 1
+          fi
+
+          jq --arg token "$APPS_SCRIPT_TOKEN" \
+            '. + {token: $token}' \
+            forecast-payload.json > webhook-payload.json
+          response="$(curl --fail --silent --show-error --location --max-time 60 \
+            --header 'Content-Type: application/json' \
+            --data-binary @webhook-payload.json \
+            "$APPS_SCRIPT_WEBHOOK_URL")"
+          printf '%s\n' "$response"
+          printf '%s' "$response" | jq --exit-status '.ok == true' > /dev/null

@@ -40,6 +40,32 @@ generation daily. Both workflows use the shared
 job checks out that latest bundle without running the historical training
 downloads.
 
+## Send forecast rows to Google Apps Script
+
+The daily forecast workflow can POST structured Day 1–3 station rows to an
+Apps Script web app. Copy [google-apps-script/Code.gs](./google-apps-script/Code.gs)
+into your Apps Script project, then set the `SPREADSHEET_ID` and
+`WEBHOOK_TOKEN` script properties under **Project Settings**. Deploy it as a
+Web app that executes as you and is accessible to anyone with the URL; the
+token is checked by the script before it writes to the sheet.
+
+In the repository's **Settings → Secrets and variables → Actions**, add:
+
+- `APPS_SCRIPT_WEBHOOK_URL`: the deployed web app URL.
+- `APPS_SCRIPT_TOKEN`: the same long, random token set in Apps Script.
+
+When both secrets are set, the daily workflow sends the forecast rows and
+checks the Apps Script JSON response. If neither secret is set, delivery is
+skipped with a workflow notice. The JSON includes `generated_at_utc` and a
+`forecasts` array with station, forecast date/day, gust percentiles, and any
+available adjusted or RRFS values.
+
+To write the same structured output locally:
+
+```sh
+python -m scripts.windgusttraining --mode forecast --output-json forecast-payload.json
+```
+
 The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar
 days in the current and previous five years to train its Day 1–2 correction
 model. When a live deterministic NBM gust exceeds 25 kt, the forecast uses a

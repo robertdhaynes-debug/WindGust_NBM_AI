@@ -30,6 +30,12 @@ jobs:
             --model-scope shared \
             --output-json forecast-payload.json | tee "$GITHUB_STEP_SUMMARY"
 
+      - name: Validate forecast before delivery
+        run: |
+          python -m scripts.validate_forecast \
+            --model-bundle models/windgust_models.joblib \
+            --forecast-json forecast-payload.json
+
       - name: Send forecast rows to Google Apps Script
         env:
           APPS_SCRIPT_WEBHOOK_URL: ${{ secrets.APPS_SCRIPT_WEBHOOK_URL }}

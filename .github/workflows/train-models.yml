@@ -25,6 +25,21 @@ jobs:
       - name: Train and persist models
         run: python -m scripts.windgusttraining --mode train --model-scope shared
 
+      - name: Generate forecast from newly trained models
+        run: |
+          set -o pipefail
+          python -m scripts.windgusttraining \
+            --mode forecast \
+            --model-scope shared \
+            --output-json forecast-payload.json | tee "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate trained models and forecast
+        run: |
+          python -m scripts.validate_forecast \
+            --model-bundle models/windgust_models.joblib \
+            --forecast-json forecast-payload.json \
+            --require-training-summary
+
       - name: Commit model bundle
         run: |
           git config user.name "github-actions[bot]"

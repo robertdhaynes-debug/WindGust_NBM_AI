@@ -40,6 +40,13 @@ generation daily. Both workflows use the shared
 job checks out that latest bundle without running the historical training
 downloads.
 
+The weekly training workflow checks that the historical inputs produced
+usable Day 1–2 and Day 3 models, generates a forecast from those newly trained
+models, and validates the complete three-day output before committing the
+bundle. The daily workflow validates the forecast rows and model bundle before
+attempting delivery. Incomplete training or forecast output stops the workflow
+before delivery.
+
 ## Publish a forecast dashboard with Google Apps Script
 
 The daily forecast workflow POSTs structured Day 1–3 station rows to an Apps

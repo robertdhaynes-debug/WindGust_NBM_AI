@@ -327,12 +327,24 @@ if TRAINING_MODE:
 else:
     df_hrrr_multi = pd.DataFrame()
 
-# Print simple quiet summary
-print("=== COMPILATION COMPLETE ===")
-print(f"Processed {len(target_days)} historical forecast cycles.")
-print(f"  - NBM Text Bulletin Records: {len(df_nbm_multi)}")
-print(f"  - ASOS Observation Records: {len(df_obs_multi)}")
-print(f"  - HRRR Spatial Grid Records: {len(df_hrrr_multi)}")
+print("=== DATA COLLECTION COMPLETE ===")
+if TRAINING_MODE:
+    print(f"Processed {len(target_days)} historical forecast cycles.")
+    print(f"  - NBM Text Bulletin Records: {len(df_nbm_multi)}")
+    print(f"  - ASOS Observation Records: {len(df_obs_multi)}")
+    print(f"  - HRRR Spatial Grid Records: {len(df_hrrr_multi)}")
+else:
+    print("Historical data collection skipped in forecast mode.")
+
+training_summary = {
+    'historical_cycles': len(target_days),
+    'nbm_records': len(df_nbm_multi),
+    'observation_records': len(df_obs_multi),
+    'hrrr_records': len(df_hrrr_multi),
+    'day1_2_samples': 0,
+    'day3_nbm_records': len(df_nbm_day3_multi),
+    'day3_samples': 0,
+}
 
 model_bundle = {}
 high_wind_model = None
@@ -358,18 +370,23 @@ if not TRAINING_MODE:
 # STEP 4: Merging Expanded Dataset & Model Training with NBM Spread & Deterministic Gust
 # =====================================================================
 
-# Diagnostic Troubleshooting Logs
-print("=== Diagnostic Dataset Verification ===")
-print(f"NBM Multi-year Dataframe Loaded: {'df_nbm_multi' in globals()}")
-if 'df_nbm_multi' in globals():
+if TRAINING_MODE:
+    print("=== Diagnostic Dataset Verification ===")
+    print(f"NBM Multi-year Dataframe Loaded: {'df_nbm_multi' in globals()}")
     print(f"  - Row count: {len(df_nbm_multi)}")
-    if df_nbm_multi.empty:
-        print("  - [CRITICAL] df_nbm_multi is EMPTY. This was caused by the broken multi-line regex format in cell 2f3ec075. Please ensure cell 2f3ec075 is updated and run again.")
-print(f"Observations Dataframe Loaded: {'df_obs_multi' in globals()} (Row count: {len(df_obs_multi) if 'df_obs_multi' in globals() else 0})")
-print(f"HRRR Dataframe Loaded: {'df_hrrr_multi' in globals()} (Row count: {len(df_hrrr_multi) if 'df_hrrr_multi' in globals() else 0})")
-print("========================================\n")
+    print(f"Observations Dataframe Loaded: True (Row count: {len(df_obs_multi)})")
+    print(f"HRRR Dataframe Loaded: True (Row count: {len(df_hrrr_multi)})")
+    print("========================================\n")
+else:
+    print("Skipping historical dataset verification in forecast mode.")
 
-if 'df_nbm_multi' in globals() and not df_nbm_multi.empty and not df_obs_multi.empty and not df_hrrr_multi.empty:
+df_multi_train = pd.DataFrame()
+if (
+    TRAINING_MODE
+    and not df_nbm_multi.empty
+    and not df_obs_multi.empty
+    and not df_hrrr_multi.empty
+):
     # Standardize types and strings
     df_nbm_multi['Date'] = df_nbm_multi['Date'].astype(str)
     df_nbm_multi['Station'] = df_nbm_multi['Station'].astype(str)
@@ -419,6 +436,7 @@ if 'df_nbm_multi' in globals() and not df_nbm_multi.empty and not df_obs_multi.e
         df_multi_train[f'Bias_{pct}'] = df_multi_train['Observed_Peak_Gust_KT'] - df_multi_train[pct].astype(float)
 
     df_multi_train = df_multi_train.dropna(subset=features_to_use + [f'Bias_{pct}' for pct in targets])
+    training_summary['day1_2_samples'] = len(df_multi_train)
 
     X_multi_train = df_multi_train[features_to_use].values
     Y_multi_train = df_multi_train[[f'Bias_{pct}' for pct in targets]].values
@@ -462,7 +480,7 @@ if 'df_nbm_multi' in globals() and not df_nbm_multi.empty and not df_obs_multi.e
                 )
     else:
         print("Not enough merged samples for a robust model. Check data overlap.")
-else:
+elif TRAINING_MODE:
     print("Error compiling datasets. Ensure df_nbm_multi is loaded properly and populated.")
 
 # Train a separate Day 3 correction from NBM features only. HRRR features are
@@ -501,17 +519,19 @@ if not df_nbm_day3_multi.empty and not df_obs_multi.empty:
         day3_bias_columns = [f'Bias_{pct}' for pct in day3_targets]
         df_day3_train = df_day3_train.dropna(subset=day3_features + day3_bias_columns)
 
-print(f"Lead-matched Day 3 NBM training samples: {len(df_day3_train)}")
-if len(df_day3_train) > 10:
-    X_day3_train = df_day3_train[day3_features].values
-    Y_day3_train = df_day3_train[day3_bias_columns].values
-    day3_scaler = StandardScaler()
-    X_day3_scaled = day3_scaler.fit_transform(X_day3_train)
-    day3_model = Ridge(alpha=15.0)
-    day3_model.fit(X_day3_scaled, Y_day3_train)
-    print("Successfully trained the NBM-only Day 3 Ridge model.")
-else:
-    print("Not enough lead-matched NBM samples to train the Day 3 model.")
+training_summary['day3_samples'] = len(df_day3_train) if TRAINING_MODE else 0
+if TRAINING_MODE:
+    print(f"Lead-matched Day 3 NBM training samples: {len(df_day3_train)}")
+    if len(df_day3_train) > 10:
+        X_day3_train = df_day3_train[day3_features].values
+        Y_day3_train = df_day3_train[day3_bias_columns].values
+        day3_scaler = StandardScaler()
+        X_day3_scaled = day3_scaler.fit_transform(X_day3_train)
+        day3_model = Ridge(alpha=15.0)
+        day3_model.fit(X_day3_scaled, Y_day3_train)
+        print("Successfully trained the NBM-only Day 3 Ridge model.")
+    else:
+        print("Not enough lead-matched NBM samples to train the Day 3 model.")
 
 if not df_day3_train.empty:
     day3_dates = pd.to_datetime(df_day3_train['Date'])
@@ -890,7 +910,7 @@ if TRAINING_MODE:
     rrfs_nudge_weight = 0.0
 else:
     df_rrfs_day3_history = pd.DataFrame()
-if (
+if TRAINING_MODE and (
     day3_validation_model is not None
     and day3_validation_scaler is not None
     and not df_rrfs_day3_history.empty
@@ -959,14 +979,32 @@ if (
                     )
         else:
             print("RRFS nudge not applied: fewer than 13 complete validation dates.")
-else:
+elif TRAINING_MODE:
     print("RRFS nudge not applied: insufficient pre-RRFS NBM training or RRFS verification data.")
 
 if TRAINING_MODE:
+    required_training_counts = {
+        'nbm_records': 1,
+        'observation_records': 1,
+        'hrrr_records': 1,
+        'day1_2_samples': 11,
+        'day3_nbm_records': 1,
+        'day3_samples': 11,
+    }
+    insufficient_counts = [
+        f"{name}={training_summary[name]} (need at least {minimum})"
+        for name, minimum in required_training_counts.items()
+        if training_summary[name] < minimum
+    ]
+    if insufficient_counts or 'multi_model' not in globals() or day3_model is None:
+        details = ', '.join(insufficient_counts) or 'required trained model is missing'
+        raise RuntimeError(f"Training validation failed: {details}")
+
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     bundle = {
         'trained_at': datetime.now(timezone.utc).isoformat(),
         'rrfs_nudge_weight': rrfs_nudge_weight,
+        'training_summary': training_summary,
     }
     if 'multi_model' in globals() and 'scaler_multi' in globals() and 'features_to_use' in globals():
         bundle['day1'] = {

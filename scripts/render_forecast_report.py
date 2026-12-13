@@ -6,7 +6,10 @@ import html
 import json
 from pathlib import Path
 
-from scripts.validate_forecast import validate_forecast_payload
+if __package__:
+    from .validate_forecast import validate_forecast_payload
+else:
+    from validate_forecast import validate_forecast_payload
 
 
 FIXED_COLUMNS = ('Forecast_Date', 'Forecast_Day', 'Station')

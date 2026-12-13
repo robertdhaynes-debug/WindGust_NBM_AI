@@ -1,5 +1,7 @@
 import csv
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -106,6 +108,35 @@ class ValidateForecastPayloadTests(unittest.TestCase):
 
 
 class RenderForecastReportTests(unittest.TestCase):
+    def test_runs_as_a_script_from_outside_the_repository(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            input_path = temp_path / 'forecast.json'
+            output_dir = temp_path / 'site'
+            input_path.write_text(json.dumps(make_forecast_payload()), encoding='utf-8')
+            script_path = (
+                Path(__file__).resolve().parents[1]
+                / 'scripts'
+                / 'render_forecast_report.py'
+            )
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(script_path),
+                    '--forecast-json',
+                    str(input_path),
+                    '--output-dir',
+                    str(output_dir),
+                ],
+                cwd=temp_path,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertTrue((output_dir / 'index.html').is_file())
+
     def test_writes_html_csv_and_json_for_valid_forecast(self):
         payload = make_forecast_payload()
         payload['forecasts'][0]['Extra <field>'] = '<script>alert(1)</script>'

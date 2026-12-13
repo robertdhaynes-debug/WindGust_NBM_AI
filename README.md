@@ -44,38 +44,29 @@ The weekly training workflow checks that the historical inputs produced
 usable Day 1–2 and Day 3 models, generates a forecast from those newly trained
 models, and validates the complete three-day output before committing the
 bundle. The daily workflow validates the forecast rows and model bundle before
-attempting delivery. Incomplete training or forecast output stops the workflow
-before delivery.
+publication. Incomplete training or forecast output stops the workflow before
+publication.
 
-## Publish a forecast dashboard with Google Apps Script
+## Publish a static forecast report
 
-The daily forecast workflow POSTs structured Day 1–3 station rows to an Apps
-Script web app. In your Apps Script project, add the contents of
-[Code.gs](./google-apps-script/Code.gs) and [Index.html](./google-apps-script/Index.html).
-Under **Project Settings → Script Properties**, add a long, random
-`WEBHOOK_TOKEN`. No spreadsheet ID is needed: the app stores the latest
-forecast in script properties and renders it as a website.
+The daily forecast workflow validates its output and publishes a static
+dashboard to GitHub Pages, with CSV and JSON downloads. No webhook or Actions
+secrets are required. The report is available at
+`https://robertdhaynes-debug.github.io/WindGust_NBM_AI/` and
+`https://robertdhaynes-debug.github.io/WindGust_NBM_AI/wind_gust_forecast.html`;
+direct data links are `/forecast.csv` and `/forecast.json`.
 
-Deploy the project as a **Web app** that executes as you and is accessible to
-anyone with the URL. The deployed URL serves the dashboard on GET and accepts
-forecast updates on POST. The POST requires the token; the dashboard displays
-the latest forecast without retaining a history.
-
-In the repository's **Settings → Secrets and variables → Actions**, add:
-
-- `APPS_SCRIPT_WEBHOOK_URL`: the deployed web app URL.
-- `APPS_SCRIPT_TOKEN`: the same token set in Apps Script.
-
-When both secrets are set, the daily workflow sends the forecast rows and
-checks the Apps Script JSON response. If neither secret is set, delivery is
-skipped with a workflow notice. The JSON includes `generated_at_utc` and a
-`forecasts` array with station, forecast date/day, gust percentiles, and any
-available adjusted or RRFS values.
+The workflow deploys with GitHub Pages. If Pages has not been enabled for the
+repository, enable it under **Settings → Pages** and select **GitHub Actions**
+as the build and deployment source.
 
 To write the same structured output locally:
 
 ```sh
 python -m scripts.windgusttraining --mode forecast --output-json forecast-payload.json
+python -m scripts.render_forecast_report \
+  --forecast-json forecast-payload.json \
+  --output-dir _site
 ```
 
 The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar

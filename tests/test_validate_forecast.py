@@ -1,6 +1,11 @@
+import csv
+import json
+import tempfile
 import unittest
 from datetime import date, timedelta
+from pathlib import Path
 
+from scripts.render_forecast_report import render_forecast_report
 from scripts.validate_forecast import (
     EXPECTED_STATIONS,
     PERCENTILES,
@@ -98,6 +103,45 @@ class ValidateForecastPayloadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'consistent for day 3'):
             validate_forecast_payload(payload)
+
+
+class RenderForecastReportTests(unittest.TestCase):
+    def test_writes_html_csv_and_json_for_valid_forecast(self):
+        payload = make_forecast_payload()
+        payload['forecasts'][0]['Extra <field>'] = '<script>alert(1)</script>'
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_dir = Path(temp_dir)
+            render_forecast_report(payload, output_dir)
+
+            report = (output_dir / 'index.html').read_text(encoding='utf-8')
+            self.assertIn('href="forecast.csv"', report)
+            self.assertIn('Extra &lt;field&gt;', report)
+            self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', report)
+            self.assertEqual(
+                report,
+                (output_dir / 'wind_gust_forecast.html').read_text(encoding='utf-8'),
+            )
+            with (output_dir / 'forecast.csv').open(encoding='utf-8', newline='') as csv_file:
+                csv_rows = list(csv.DictReader(csv_file))
+            self.assertEqual(len(payload['forecasts']), len(csv_rows))
+            self.assertEqual(
+                '<script>alert(1)</script>',
+                csv_rows[0]['Extra <field>'],
+            )
+            self.assertEqual(
+                payload,
+                json.loads((output_dir / 'forecast.json').read_text(encoding='utf-8')),
+            )
+
+    def test_rejects_invalid_forecast_before_writing(self):
+        payload = make_forecast_payload()
+        payload['forecasts'].pop()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(ValueError, 'exactly 18 rows'):
+                render_forecast_report(payload, temp_dir)
+            self.assertEqual([], list(Path(temp_dir).iterdir()))
 
 
 if __name__ == '__main__':

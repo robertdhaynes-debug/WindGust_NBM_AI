@@ -7,10 +7,18 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 jobs:
   forecast:
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -30,33 +38,26 @@ jobs:
             --model-scope shared \
             --output-json forecast-payload.json | tee "$GITHUB_STEP_SUMMARY"
 
-      - name: Validate forecast before delivery
+      - name: Validate forecast before publication
         run: |
           python -m scripts.validate_forecast \
             --model-bundle models/windgust_models.joblib \
             --forecast-json forecast-payload.json
 
-      - name: Send forecast rows to Google Apps Script
-        env:
-          APPS_SCRIPT_WEBHOOK_URL: ${{ secrets.APPS_SCRIPT_WEBHOOK_URL }}
-          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+      - name: Render static forecast report
         run: |
-          set -euo pipefail
-          if [[ -z "$APPS_SCRIPT_WEBHOOK_URL" && -z "$APPS_SCRIPT_TOKEN" ]]; then
-            echo "::notice::Apps Script webhook is not configured; forecast rows were not sent."
-            exit 0
-          fi
-          if [[ -z "$APPS_SCRIPT_WEBHOOK_URL" || -z "$APPS_SCRIPT_TOKEN" ]]; then
-            echo "::error::Set both APPS_SCRIPT_WEBHOOK_URL and APPS_SCRIPT_TOKEN repository secrets."
-            exit 1
-          fi
+          python -m scripts.render_forecast_report \
+            --forecast-json forecast-payload.json \
+            --output-dir _site
 
-          jq --arg token "$APPS_SCRIPT_TOKEN" \
-            '. + {token: $token}' \
-            forecast-payload.json > webhook-payload.json
-          response="$(curl --fail --silent --show-error --location --max-time 60 \
-            --header 'Content-Type: application/json' \
-            --data-binary @webhook-payload.json \
-            "$APPS_SCRIPT_WEBHOOK_URL")"
-          printf '%s\n' "$response"
-          printf '%s' "$response" | jq --exit-status '.ok == true' > /dev/null
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Publish forecast report
+        id: deployment
+        uses: actions/deploy-pages@v4

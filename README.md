@@ -77,6 +77,12 @@ that threshold; otherwise it uses the general model. Day 3 uses a separate
 NBM-only correction trained at the matching forecast lead. RRFS is evaluated
 as a separate, bounded nudge and is applied
 only when a time-ordered held-out check improves the NBM-only median forecast;
-otherwise its raw peak gust is shown separately. The script requires internet
+otherwise its raw peak gust is shown separately. Adjusted percentiles use a
+quantile-delta mapping calibrated from expanding-window out-of-sample
+predictions. Its damping weight is selected on later held-out dates using
+pinball loss and remains zero unless calibration improves on the base model.
+The calibration is saved with the weekly trained model bundle. Existing bundles
+without QDM metadata use only a non-crossing projection until retraining. Final
+percentiles are projected to nondecreasing order. The script requires internet
 access and may take a while because of the weather data it downloads. This is a
 full data run, not a lightweight smoke test.

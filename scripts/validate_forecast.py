@@ -121,6 +121,16 @@ def validate_forecast_payload(payload):
                 raise ValueError(
                     f'day {day} station {station} needs a finite, non-negative {field}'
                 )
+        adjusted_percentiles = [
+            row[f'AI_Adjusted_{percentile}_KT'] for percentile in PERCENTILES
+        ]
+        if any(
+            lower > upper
+            for lower, upper in zip(adjusted_percentiles, adjusted_percentiles[1:])
+        ):
+            raise ValueError(
+                f'day {day} station {station} AI-adjusted percentiles must be nondecreasing'
+            )
 
     expected = {
         (day, station)

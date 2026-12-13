@@ -33,6 +33,17 @@ from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 import logging
 
+if __package__:
+    from .forecast_postprocessing import (
+        apply_qdm_calibration,
+        fit_qdm_calibration,
+    )
+else:
+    from forecast_postprocessing import (
+        apply_qdm_calibration,
+        fit_qdm_calibration,
+    )
+
 parser = argparse.ArgumentParser(description='Train or run the wind gust forecast model.')
 parser.add_argument(
     '--mode',
@@ -348,6 +359,8 @@ training_summary = {
 
 model_bundle = {}
 high_wind_model = None
+day1_qdm_calibration = None
+day3_qdm_calibration = None
 if not TRAINING_MODE:
     if MODEL_PATH.exists():
         model_bundle = joblib.load(MODEL_PATH)
@@ -360,10 +373,12 @@ if not TRAINING_MODE:
         scaler_multi = model_bundle['day1']['scaler']
         features_to_use = model_bundle['day1']['features']
         high_wind_model = model_bundle['day1'].get('high_wind_model')
+        day1_qdm_calibration = model_bundle['day1'].get('qdm_calibration')
     if 'day3' in model_bundle:
         day3_model = model_bundle['day3']['model']
         day3_scaler = model_bundle['day3']['scaler']
         day3_features = model_bundle['day3']['features']
+        day3_qdm_calibration = model_bundle['day3'].get('qdm_calibration')
     rrfs_nudge_weight = float(model_bundle.get('rrfs_nudge_weight', 0.0))
 
 # =====================================================================
@@ -483,6 +498,30 @@ if (
 elif TRAINING_MODE:
     print("Error compiling datasets. Ensure df_nbm_multi is loaded properly and populated.")
 
+if TRAINING_MODE and 'multi_model' in globals():
+    day1_qdm_calibration = fit_qdm_calibration(
+        df_multi_train,
+        features_to_use,
+        [f'Bias_{pct}' for pct in targets],
+        targets,
+        deterministic_column=(
+            'Deterministic_NBM_Gust'
+            if 'Deterministic_NBM_Gust' in df_multi_train.columns
+            else None
+        ),
+        high_wind_threshold=HIGH_WIND_THRESHOLD_KT,
+        high_wind_sample_weight=HIGH_WIND_SAMPLE_WEIGHT,
+    )
+    if day1_qdm_calibration['pooled'] is None:
+        print(f"Day 1-2 QDM calibration disabled: {day1_qdm_calibration['reason']}.")
+    else:
+        print(
+            f"Day 1-2 QDM calibration weight={day1_qdm_calibration['weight']:.2f}; "
+            f"blocked validation pinball score "
+            f"{day1_qdm_calibration['baseline_pinball']:.3f} -> "
+            f"{day1_qdm_calibration['qdm_pinball']:.3f}."
+        )
+
 # Train a separate Day 3 correction from NBM features only. HRRR features are
 # intentionally excluded because they are unavailable at this forecast range.
 if 'day3_features' not in globals():
@@ -542,6 +581,23 @@ if not df_day3_train.empty:
         X_pre_rrfs = day3_validation_scaler.fit_transform(df_day3_pre_rrfs[day3_features].values)
         day3_validation_model = Ridge(alpha=15.0)
         day3_validation_model.fit(X_pre_rrfs, df_day3_pre_rrfs[day3_bias_columns].values)
+
+if TRAINING_MODE and day3_model is not None:
+    day3_qdm_calibration = fit_qdm_calibration(
+        df_day3_train,
+        day3_features,
+        day3_bias_columns,
+        day3_targets,
+    )
+    if day3_qdm_calibration['pooled'] is None:
+        print(f"Day 3 QDM calibration disabled: {day3_qdm_calibration['reason']}.")
+    else:
+        print(
+            f"Day 3 QDM calibration weight={day3_qdm_calibration['weight']:.2f}; "
+            f"blocked validation pinball score "
+            f"{day3_qdm_calibration['baseline_pinball']:.3f} -> "
+            f"{day3_qdm_calibration['qdm_pinball']:.3f}."
+        )
 
 # Get current time in UTC
 now_utc = datetime.now(timezone.utc)
@@ -765,11 +821,19 @@ for day_offset, label, fxx_range in [
                 raw_90th = float(row['90th (G24P9)'])
                 raw_det = float(row['Deterministic_NBM_Gust'])
 
-                corrected_10th = max(0.0, raw_10th + np.clip(predicted_bias[idx, 0], -12.0, 12.0))
-                corrected_25th = max(0.0, raw_25th + np.clip(predicted_bias[idx, 1], -12.0, 12.0))
-                corrected_med = max(0.0, raw_med + np.clip(predicted_bias[idx, 2], -12.0, 12.0))
-                corrected_75th = max(0.0, raw_75th + np.clip(predicted_bias[idx, 3], -12.0, 12.0))
-                corrected_90th = max(0.0, raw_90th + np.clip(predicted_bias[idx, 4], -12.0, 12.0))
+                raw_quantiles = [raw_10th, raw_25th, raw_med, raw_75th, raw_90th]
+                adjusted_quantiles = [
+                    max(0.0, raw + np.clip(predicted_bias[idx, quantile], -12.0, 12.0))
+                    for quantile, raw in enumerate(raw_quantiles)
+                ]
+                corrected_quantiles = apply_qdm_calibration(
+                    adjusted_quantiles,
+                    station,
+                    day1_qdm_calibration,
+                )
+                corrected_10th, corrected_25th, corrected_med, corrected_75th, corrected_90th = (
+                    corrected_quantiles
+                )
                 corrected_det = max(0.0, raw_det + np.clip(predicted_bias[idx, 2], -12.0, 12.0))
 
                 corrected_results.append({
@@ -805,19 +869,28 @@ for day_offset, label, fxx_range in [
                 momentum_mix = hrrr_sfc + (hrrr_925 - hrrr_sfc) * (0.1 + instability_boost)
                 correction = (momentum_mix - raw_med) * 0.45
                 clip_corr = np.clip(correction, -8.0, 8.0)
+                raw_quantiles = [raw_10th, raw_25th, raw_med, raw_75th, raw_90th]
+                independently_adjusted = [
+                    max(0.0, raw + clip_corr) for raw in raw_quantiles
+                ]
+                corrected_quantiles = apply_qdm_calibration(
+                    independently_adjusted,
+                    station,
+                    day1_qdm_calibration,
+                )
 
                 corrected_results.append({
                     'Station': station,
                     'Raw_10th_KT': round(raw_10th, 1),
-                    'AI_Adjusted_10th_KT': round(max(0.0, raw_10th + clip_corr), 1),
+                    'AI_Adjusted_10th_KT': round(corrected_quantiles[0], 1),
                     'Raw_25th_KT': round(raw_25th, 1),
-                    'AI_Adjusted_25th_KT': round(max(0.0, raw_25th + clip_corr), 1),
+                    'AI_Adjusted_25th_KT': round(corrected_quantiles[1], 1),
                     'Raw_Median_KT': round(raw_med, 1),
-                    'AI_Adjusted_Median_KT': round(max(0.0, raw_med + clip_corr), 1),
+                    'AI_Adjusted_Median_KT': round(corrected_quantiles[2], 1),
                     'Raw_75th_KT': round(raw_75th, 1),
-                    'AI_Adjusted_75th_KT': round(max(0.0, raw_75th + clip_corr), 1),
+                    'AI_Adjusted_75th_KT': round(corrected_quantiles[3], 1),
                     'Raw_90th_KT': round(raw_90th, 1),
-                    'AI_Adjusted_90th_KT': round(max(0.0, raw_90th + clip_corr), 1),
+                    'AI_Adjusted_90th_KT': round(corrected_quantiles[4], 1),
                     'Raw_Det_Gust_KT': round(raw_det, 1),
                     'AI_Adjusted_Det_Gust_KT': round(max(0.0, raw_det + clip_corr), 1)
                 })
@@ -1014,12 +1087,16 @@ if TRAINING_MODE:
         }
         if high_wind_model is not None:
             bundle['day1']['high_wind_model'] = high_wind_model
+        if day1_qdm_calibration is not None:
+            bundle['day1']['qdm_calibration'] = day1_qdm_calibration
     if day3_model is not None and day3_scaler is not None:
         bundle['day3'] = {
             'model': day3_model,
             'scaler': day3_scaler,
             'features': day3_features,
         }
+        if day3_qdm_calibration is not None:
+            bundle['day3']['qdm_calibration'] = day3_qdm_calibration
     joblib.dump(bundle, MODEL_PATH)
     print(f"Persisted trained models to {MODEL_PATH}.")
     sys.exit(0)
@@ -1082,10 +1159,15 @@ for station in target_stations:
             result[f'Raw_{label}_KT'] = round(raw_percentiles[idx], 1)
 
     if has_complete_nbm and predicted_bias is not None:
-        adjusted_percentiles = [
+        independently_adjusted_percentiles = [
             max(0.0, raw + float(np.clip(predicted_bias[idx], -12.0, 12.0)))
             for idx, raw in enumerate(raw_percentiles)
         ]
+        adjusted_percentiles = apply_qdm_calibration(
+            independently_adjusted_percentiles,
+            station,
+            day3_qdm_calibration,
+        )
         rrfs_station = rrfs_live_by_station.get(station)
         if rrfs_nudge_weight > 0 and rrfs_station is not None:
             nudge = float(np.clip(

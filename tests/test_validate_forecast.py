@@ -7,6 +7,13 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
+import pandas as pd
+
+from scripts.forecast_postprocessing import (
+    apply_qdm_calibration,
+    fit_qdm_calibration,
+    project_non_decreasing,
+)
 from scripts.render_forecast_report import render_forecast_report
 from scripts.validate_forecast import (
     EXPECTED_STATIONS,
@@ -105,6 +112,72 @@ class ValidateForecastPayloadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'consistent for day 3'):
             validate_forecast_payload(payload)
+
+    def test_rejects_crossed_ai_adjusted_percentiles(self):
+        payload = make_forecast_payload()
+        row = payload['forecasts'][0]
+        row['AI_Adjusted_75th_KT'] = 9.0
+        row['AI_Adjusted_90th_KT'] = 8.0
+
+        with self.assertRaisesRegex(ValueError, 'must be nondecreasing'):
+            validate_forecast_payload(payload)
+
+
+class QdmCalibrationTests(unittest.TestCase):
+    def test_projection_pools_only_crossed_values(self):
+        self.assertEqual(
+            [10.0, 25.0, 25.0, 45.0],
+            project_non_decreasing([10.0, 30.0, 20.0, 45.0]),
+        )
+
+    def test_missing_calibration_uses_order_projection_only(self):
+        self.assertEqual(
+            [10.0, 25.0, 25.0, 45.0, 50.0],
+            apply_qdm_calibration(
+                [10.0, 30.0, 20.0, 45.0, 50.0],
+                'BTV',
+                None,
+            ),
+        )
+
+    def test_fits_from_expanding_window_predictions_and_applies_damping(self):
+        rows = []
+        stations = {'BTV': 0.0, 'RUT': 1.0, 'MPV': -1.0, 'SLK': 0.5}
+        for day in range(40):
+            date_value = (date(2026, 1, 1) + timedelta(days=day)).isoformat()
+            for station, station_offset in stations.items():
+                median = 15.0 + day * 0.4 + station_offset
+                raw = [median - 8, median - 4, median, median + 4, median + 8]
+                observed = median + 3.0 + ((day % 5) - 2) * 0.3 + station_offset * 0.2
+                row = {
+                    'Date': date_value,
+                    'Station': station,
+                    'feature': median,
+                    'Observed_Peak_Gust_KT': observed,
+                }
+                for index, percentile in enumerate(PERCENTILES):
+                    row[percentile] = raw[index]
+                    row[f'Bias_{percentile}'] = observed - raw[index]
+                rows.append(row)
+
+        calibration = fit_qdm_calibration(
+            pd.DataFrame(rows),
+            ['feature'],
+            [f'Bias_{percentile}' for percentile in PERCENTILES],
+            list(PERCENTILES),
+        )
+
+        self.assertIsNotNone(calibration['pooled'])
+        self.assertIn('BTV', calibration['by_station'])
+        self.assertLess(calibration['oof_samples'], len(rows))
+        self.assertGreaterEqual(calibration['weight'], 0.0)
+        self.assertLessEqual(calibration['weight'], 1.0)
+        calibrated = apply_qdm_calibration(
+            [14.0, 23.0, 32.0, 35.0, 45.0],
+            'BTV',
+            calibration,
+        )
+        self.assertEqual(sorted(calibrated), calibrated)
 
 
 class RenderForecastReportTests(unittest.TestCase):

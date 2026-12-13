@@ -13,6 +13,7 @@ MIN_REFERENCE_SAMPLES = 30
 MIN_OOF_DATES = 8
 OOF_SPLITS = 4
 QDM_WEIGHTS = np.linspace(0.0, 1.0, 21)
+RAW_SPREAD_FRACTION = 0.35
 
 
 def project_non_decreasing(values):
@@ -113,6 +114,31 @@ def _project_rows(values):
     )
 
 
+def _retain_raw_spread(adjusted, raw, fraction):
+    raw_ordered = _project_rows(np.maximum(raw, 0.0))
+    fraction = float(np.clip(fraction, 0.0, 1.0))
+    result = np.empty_like(adjusted, dtype=float)
+    for index, (forecast, raw_curve) in enumerate(zip(adjusted, raw_ordered)):
+        centered_raw = np.maximum(
+            0.0,
+            raw_curve - raw_curve[2] + forecast[2],
+        )
+        calibrated_fraction = 1.0 - fraction
+        for quantile in range(len(forecast) - 1):
+            raw_gap = centered_raw[quantile + 1] - centered_raw[quantile]
+            forecast_gap = forecast[quantile + 1] - forecast[quantile]
+            if forecast_gap < 0:
+                max_calibrated_fraction = raw_gap / (raw_gap - forecast_gap)
+                calibrated_fraction = min(
+                    calibrated_fraction,
+                    max_calibrated_fraction,
+                )
+        result[index] = centered_raw + calibrated_fraction * (
+            forecast - centered_raw
+        )
+    return result
+
+
 def _pinball_score(predictions, observations):
     errors = observations[:, np.newaxis] - predictions
     losses = np.maximum(
@@ -126,6 +152,7 @@ def _disabled_calibration(reason, oof_samples=0):
     return {
         'version': 1,
         'weight': 0.0,
+        'raw_spread_fraction': RAW_SPREAD_FRACTION,
         'pooled': None,
         'by_station': {},
         'oof_samples': int(oof_samples),
@@ -225,6 +252,7 @@ def fit_qdm_calibration(
         raw_quantiles[valid] + np.clip(oof_biases[valid], -12.0, 12.0),
     )
     valid_observations = observations[valid]
+    valid_raw_quantiles = raw_quantiles[valid]
     valid_stations = stations[valid]
     tuning_relative_mask = tuning_mask[valid]
     validation_relative_mask = validation_mask[valid]
@@ -239,6 +267,7 @@ def fit_qdm_calibration(
         return _disabled_calibration('insufficient pooled QDM reference data', oof_count)
 
     validation_predictions = oof_predictions[validation_relative_mask]
+    validation_raw_quantiles = valid_raw_quantiles[validation_relative_mask]
     validation_observations = valid_observations[validation_relative_mask]
     validation_stations = valid_stations[validation_relative_mask]
     validation_qdm = _map_predictions(
@@ -247,7 +276,11 @@ def fit_qdm_calibration(
         tuning_references,
     )
     baseline_score = _pinball_score(
-        _project_rows(validation_predictions),
+        _project_rows(_retain_raw_spread(
+            validation_predictions,
+            validation_raw_quantiles,
+            RAW_SPREAD_FRACTION,
+        )),
         validation_observations,
     )
 
@@ -257,6 +290,11 @@ def fit_qdm_calibration(
         blended = (
             (1.0 - weight) * validation_predictions
             + weight * validation_qdm
+        )
+        blended = _retain_raw_spread(
+            blended,
+            validation_raw_quantiles,
+            RAW_SPREAD_FRACTION,
         )
         score = _pinball_score(
             _project_rows(blended),
@@ -275,6 +313,7 @@ def fit_qdm_calibration(
     return {
         'version': 1,
         'weight': best_weight,
+        'raw_spread_fraction': RAW_SPREAD_FRACTION,
         'pooled': final_references['pooled'],
         'by_station': final_references['by_station'],
         'oof_samples': oof_count,
@@ -284,27 +323,46 @@ def fit_qdm_calibration(
     }
 
 
-def apply_qdm_calibration(adjusted_quantiles, station, calibration):
-    """Apply a trained, damped QDM mapping and remove any residual crossings."""
+def apply_qdm_calibration(adjusted_quantiles, raw_quantiles, station, calibration):
+    """Apply damped QDM, retain a trained share of raw spread, and order quantiles."""
     adjusted = np.asarray(adjusted_quantiles, dtype=float)
+    raw = np.asarray(raw_quantiles, dtype=float)
     if adjusted.ndim != 1 or len(adjusted) != len(QUANTILE_LEVELS):
         raise ValueError('adjusted_quantiles must contain five ordered quantiles')
-    if not np.isfinite(adjusted).all():
-        raise ValueError('adjusted quantiles must contain only finite values')
+    if raw.ndim != 1 or len(raw) != len(QUANTILE_LEVELS):
+        raise ValueError('raw_quantiles must contain five ordered quantiles')
+    if not np.isfinite(adjusted).all() or not np.isfinite(raw).all():
+        raise ValueError('quantiles must contain only finite values')
     adjusted = np.maximum(adjusted, 0.0)
+    raw = np.maximum(raw, 0.0)
 
-    if not calibration or not calibration.get('pooled'):
-        return project_non_decreasing(adjusted)
+    mapped_blend = adjusted
+    if calibration and calibration.get('pooled'):
+        references = {
+            'pooled': calibration['pooled'],
+            'by_station': calibration.get('by_station', {}),
+        }
+        mapped = _map_predictions(
+            adjusted.reshape(1, -1),
+            np.asarray([str(station)]),
+            references,
+        )[0]
+        weight = float(np.clip(calibration.get('weight', 0.0), 0.0, 1.0))
+        mapped_blend = (1.0 - weight) * adjusted + weight * mapped
 
-    references = {
-        'pooled': calibration['pooled'],
-        'by_station': calibration.get('by_station', {}),
-    }
-    mapped = _map_predictions(
-        adjusted.reshape(1, -1),
-        np.asarray([str(station)]),
-        references,
+    spread_fraction = RAW_SPREAD_FRACTION
+    if calibration:
+        spread_fraction = max(
+            RAW_SPREAD_FRACTION,
+            float(np.clip(
+                calibration.get('raw_spread_fraction', RAW_SPREAD_FRACTION),
+                0.0,
+                1.0,
+            )),
+        )
+    retained = _retain_raw_spread(
+        mapped_blend.reshape(1, -1),
+        raw.reshape(1, -1),
+        spread_fraction,
     )[0]
-    weight = float(np.clip(calibration.get('weight', 0.0), 0.0, 1.0))
-    blended = (1.0 - weight) * adjusted + weight * mapped
-    return project_non_decreasing(blended)
+    return project_non_decreasing(retained)

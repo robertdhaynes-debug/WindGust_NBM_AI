@@ -130,15 +130,28 @@ class QdmCalibrationTests(unittest.TestCase):
             project_non_decreasing([10.0, 30.0, 20.0, 45.0]),
         )
 
-    def test_missing_calibration_uses_order_projection_only(self):
+    def test_missing_calibration_retains_minimum_raw_spread(self):
         self.assertEqual(
-            [10.0, 25.0, 25.0, 45.0, 50.0],
+            [23.0, 26.5, 30.0, 33.5, 37.0],
             apply_qdm_calibration(
-                [10.0, 30.0, 20.0, 45.0, 50.0],
+                [30.0, 30.0, 30.0, 30.0, 30.0],
+                [10.0, 20.0, 30.0, 40.0, 50.0],
                 'BTV',
                 None,
             ),
         )
+
+    def test_increases_raw_spread_share_when_needed_to_avoid_crossing(self):
+        calibrated = apply_qdm_calibration(
+            [30.0, 30.0, 30.0, 5.0, 30.0],
+            [10.0, 20.0, 30.0, 40.0, 50.0],
+            'BTV',
+            None,
+        )
+
+        self.assertEqual(sorted(calibrated), calibrated)
+        self.assertEqual(30.0, calibrated[2])
+        self.assertAlmostEqual(calibrated[2], calibrated[3])
 
     def test_fits_from_expanding_window_predictions_and_applies_damping(self):
         rows = []
@@ -174,6 +187,7 @@ class QdmCalibrationTests(unittest.TestCase):
         self.assertLessEqual(calibration['weight'], 1.0)
         calibrated = apply_qdm_calibration(
             [14.0, 23.0, 32.0, 35.0, 45.0],
+            [10.0, 20.0, 30.0, 40.0, 50.0],
             'BTV',
             calibration,
         )

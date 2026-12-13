@@ -81,8 +81,9 @@ otherwise its raw peak gust is shown separately. Adjusted percentiles use a
 quantile-delta mapping calibrated from expanding-window out-of-sample
 predictions. Its damping weight is selected on later held-out dates using
 pinball loss and remains zero unless calibration improves on the base model.
-The calibration is saved with the weekly trained model bundle. Existing bundles
-without QDM metadata use only a non-crossing projection until retraining. Final
+At least 35% of the raw NBM percentile offsets are retained around the
+calibrated median, including for existing bundles without QDM metadata. The
+calibration is saved with the weekly trained model bundle, and final
 percentiles are projected to nondecreasing order. The script requires internet
 access and may take a while because of the weather data it downloads. This is a
 full data run, not a lightweight smoke test.

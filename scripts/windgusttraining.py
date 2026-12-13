@@ -828,6 +828,7 @@ for day_offset, label, fxx_range in [
                 ]
                 corrected_quantiles = apply_qdm_calibration(
                     adjusted_quantiles,
+                    raw_quantiles,
                     station,
                     day1_qdm_calibration,
                 )
@@ -875,6 +876,7 @@ for day_offset, label, fxx_range in [
                 ]
                 corrected_quantiles = apply_qdm_calibration(
                     independently_adjusted,
+                    raw_quantiles,
                     station,
                     day1_qdm_calibration,
                 )
@@ -1165,6 +1167,7 @@ for station in target_stations:
         ]
         adjusted_percentiles = apply_qdm_calibration(
             independently_adjusted_percentiles,
+            raw_percentiles,
             station,
             day3_qdm_calibration,
         )

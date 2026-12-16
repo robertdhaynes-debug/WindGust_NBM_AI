@@ -282,13 +282,14 @@ class ForecastVerificationTests(unittest.TestCase):
             render_forecast_report(payload, output_dir, archive)
 
             report = (output_dir / 'index.html').read_text(encoding='utf-8')
-            self.assertIn('Recent forecast verification', report)
-            self.assertIn('Observed percentile band', report)
+            self.assertIn('Day 1 Verification', report)
+            self.assertIn('Day 2 Verification', report)
+            self.assertIn('Day 3 Verification', report)
             self.assertIn('verification.json', report)
-            self.assertEqual(3, report.count('class="verification-chart"'))
-            self.assertEqual(18, report.count('class="verification-observed"'))
+            self.assertEqual(18, report.count('class="mini-chart verification-chart"'))
+            self.assertEqual(18, report.count('class="observed-marker"'))
             for day in (1, 2, 3):
-                self.assertIn(f'Day {day} lead forecasts', report)
+                self.assertIn(f'Day {day} verification</h2>', report)
             self.assertTrue((output_dir / 'verification.json').is_file())
             self.assertEqual(
                 archive,
@@ -409,13 +410,15 @@ class RenderForecastReportTests(unittest.TestCase):
 
             report = (output_dir / 'index.html').read_text(encoding='utf-8')
             self.assertIn('href="forecast.csv"', report)
-            self.assertIn('<details class="day-card" open>', report)
-            self.assertEqual(3, report.count('class="day-card"'))
+            self.assertIn('id="tab-forecast-day-1"', report)
+            self.assertIn('aria-pressed="true"', report)
+            self.assertIn('data-panel="forecast-day-3"', report)
+            self.assertEqual(18, report.count('class="station-card"'))
             self.assertIn('Deterministic gust', report)
             self.assertIn('Probabilistic gust', report)
-            self.assertIn('10th to 90th percentiles', report)
-            self.assertIn('Deterministic gust guidance is unavailable for this day.', report)
-            self.assertEqual(3, report.count('aria-label="Probabilistic gust forecast'))
+            self.assertIn('AI-adjusted 10th to 90th percentile range', report)
+            self.assertIn('Deterministic guidance unavailable.', report)
+            self.assertEqual(18, report.count('aria-label="AI-adjusted 10th to 90th'))
             self.assertIn('Extra &lt;field&gt;', report)
             self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', report)
             self.assertEqual(

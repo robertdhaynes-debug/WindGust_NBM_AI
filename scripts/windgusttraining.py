@@ -39,14 +39,14 @@ if __package__:
         apply_qdm_calibration,
         fit_qdm_calibration,
     )
-    from .nbm_forecast import parse_nbm_forecast
+    from .nbm_forecast import parse_nbm_deterministic, parse_nbm_forecast
 else:
     from day3_rrfs_model import fit_validated_day3_rrfs_model
     from forecast_postprocessing import (
         apply_qdm_calibration,
         fit_qdm_calibration,
     )
-    from nbm_forecast import parse_nbm_forecast
+    from nbm_forecast import parse_nbm_deterministic, parse_nbm_forecast
 
 parser = argparse.ArgumentParser(description='Train or run the wind gust forecast model.')
 parser.add_argument(
@@ -131,7 +131,35 @@ def fetch_nbm_day(date_target, forecast_offset_days=0):
         logging.warning("Could not fetch NBM bulletin for %s: %s", issue_date.date(), exc)
         return []
 
-    return parse_nbm_forecast(response.text, date_target, forecast_offset_days)
+    forecast_rows = parse_nbm_forecast(
+        response.text,
+        date_target,
+        forecast_offset_days,
+    )
+    deterministic_url = (
+        f"https://noaa-nbm-grib2-pds.s3.amazonaws.com/"
+        f"blend.{date_compact}/{cycle}/text/blend_nbetx.t{cycle}z"
+    )
+    try:
+        deterministic_response = requests.get(deterministic_url, timeout=15)
+        deterministic_response.raise_for_status()
+        deterministic_by_station = parse_nbm_deterministic(
+            deterministic_response.text,
+            forecast_offset_days,
+        )
+    except requests.RequestException as exc:
+        logging.warning(
+            "Could not fetch deterministic NBM bulletin for %s: %s",
+            issue_date.date(),
+            exc,
+        )
+        deterministic_by_station = {}
+
+    for row in forecast_rows:
+        row['Deterministic_NBM_Gust'] = deterministic_by_station.get(
+            row['Station']
+        )
+    return forecast_rows
 
 
 if TRAINING_MODE:
@@ -622,6 +650,33 @@ for day_offset, label, fxx_range in [
             r = requests.get(nbm_live_url, timeout=5)
             if r.status_code == 200:
                 content = r.text
+                deterministic_live_url = (
+                    "https://noaa-nbm-grib2-pds.s3.amazonaws.com/"
+                    f"blend.{date_compact}/{cycle}/text/"
+                    f"blend_nbetx.t{cycle}z"
+                )
+                deterministic_response = requests.get(
+                    deterministic_live_url,
+                    timeout=15,
+                )
+                deterministic_response.raise_for_status()
+                lead_days = (target_dt.date() - dt.date()).days
+                deterministic_by_station = parse_nbm_deterministic(
+                    deterministic_response.text,
+                    lead_days,
+                )
+                missing_deterministic = (
+                    set(target_stations) - set(deterministic_by_station)
+                )
+                if missing_deterministic:
+                    logging.warning(
+                        "NBM NBE deterministic gusts missing for %s on %s cycle %sZ.",
+                        sorted(missing_deterministic),
+                        target_str,
+                        cycle,
+                    )
+                    continue
+
                 for station in target_stations:
                     lookup_name = 'KMSS' if station == 'MSS' else station
                     station_regex = re.compile(rf"({lookup_name}\s+.*?)(?=\n\s*[A-Z]{{4}}\s+|\Z)", re.DOTALL)
@@ -645,11 +700,9 @@ for day_offset, label, fxx_range in [
                                     station_percentiles['75th (G24P7)'] = int(clean_parts[1])
                                 elif 'G24P9' in param and '90th (G24P9)' not in station_percentiles:
                                     station_percentiles['90th (G24P9)'] = int(clean_parts[1])
-                                elif 'GST' in param and 'Deterministic_NBM_Gust' not in station_percentiles:
-                                    try:
-                                        station_percentiles['Deterministic_NBM_Gust'] = float(clean_parts[1])
-                                    except ValueError:
-                                        pass
+                        station_percentiles['Deterministic_NBM_Gust'] = (
+                            deterministic_by_station[station]
+                        )
                         if len(station_percentiles) > 1:
                             if 'Deterministic_NBM_Gust' in station_percentiles and 'Median (G24P5)' not in station_percentiles:
                                 station_percentiles['Median (G24P5)'] = station_percentiles['Deterministic_NBM_Gust']
@@ -660,7 +713,14 @@ for day_offset, label, fxx_range in [
                     print(f"Successfully parsed live NBM percentiles and Deterministic Gust from run date {date_compact} cycle {cycle}Z.")
                     nbm_success = True
                     break
-        except Exception:
+        except (requests.RequestException, ValueError) as exc:
+            logging.warning(
+                "Could not read NBM guidance from %s cycle %sZ for %s: %s",
+                date_compact,
+                cycle,
+                target_str,
+                exc,
+            )
             continue
 
     df_live_nbm = pd.DataFrame(live_nbm_records)

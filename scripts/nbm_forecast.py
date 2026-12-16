@@ -41,17 +41,48 @@ def parse_nbm_forecast(content, date_target, forecast_offset_days=0):
                     station_forecast[feature] = int(parts[value_index])
                 except ValueError:
                     continue
-            elif 'GST' in param and 'Deterministic_NBM_Gust' not in station_forecast:
-                try:
-                    station_forecast['Deterministic_NBM_Gust'] = int(
-                        parts[value_index]
-                    )
-                except ValueError:
-                    continue
 
         if all(
             feature in station_forecast
             for feature in NBM_PERCENTILE_FEATURES.values()
         ):
             records.append(station_forecast)
+    return records
+
+
+def parse_nbm_deterministic(content, forecast_offset_days=0):
+    """Parse each station's maximum NBE GST across the matching 24-hour pair."""
+    records = {}
+    first_value = forecast_offset_days * 2
+
+    for station in ('BTV', 'RUT', 'MPV', 'SLK', 'MSS', 'PBG'):
+        station_regex = re.compile(
+            rf"^[ \t]*K{station}[ \t]+NBM\b.*?"
+            rf"(?=^[ \t]*[A-Z0-9]{{3,8}}[ \t]+NBM\b|\Z)",
+            re.MULTILINE | re.DOTALL,
+        )
+        match = station_regex.search(content)
+        if not match:
+            continue
+
+        gust_values = None
+        for line in match.group().splitlines():
+            parts = [part for part in line.replace('|', ' ').split() if part]
+            if parts and parts[0] == 'GST':
+                try:
+                    gust_values = [
+                        int(value)
+                        for value in parts[1:][first_value:first_value + 2]
+                    ]
+                except ValueError:
+                    gust_values = None
+                break
+
+        valid_values = [
+            value for value in gust_values or []
+            if value >= 0
+        ]
+        if valid_values:
+            records[station] = max(valid_values)
+
     return records

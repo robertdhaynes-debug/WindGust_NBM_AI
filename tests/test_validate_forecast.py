@@ -16,7 +16,7 @@ from scripts.forecast_postprocessing import (
     project_non_decreasing,
 )
 from scripts.day3_rrfs_model import fit_validated_day3_rrfs_model
-from scripts.nbm_forecast import parse_nbm_forecast
+from scripts.nbm_forecast import parse_nbm_deterministic, parse_nbm_forecast
 from scripts.render_forecast_report import render_forecast_report
 from scripts.update_forecast_verification import (
     fetch_observed_peak_gust,
@@ -492,26 +492,34 @@ class Day3RRFSModelTests(unittest.TestCase):
 
 
 class NBMParsingTests(unittest.TestCase):
-    def test_day_three_parsing_includes_nbm_deterministic_gust(self):
-        bulletin = '\n'.join([
-            'KBTV NBM FORECAST',
-            'GST 10 20 30',
+    def test_nbp_percentiles_and_nbe_deterministic_gust_use_matching_lead(self):
+        percentile_bulletin = '\n'.join([
+            'KBTV NBM NBP GUIDANCE',
             'G24P1 5 6 7',
             'G24P2 8 9 10',
             'G24P5 11 12 13',
             'G24P7 14 15 16',
             'G24P9 17 18 19',
         ])
+        deterministic_bulletin = '\n'.join([
+            'KBTV NBM NBE GUIDANCE',
+            'FHR 23 35|47 59|71 83',
+            'GST 10 20|30 40|50 60',
+        ])
 
         rows = parse_nbm_forecast(
-            bulletin,
+            percentile_bulletin,
             date(2026, 12, 16),
+            forecast_offset_days=2,
+        )
+        deterministic = parse_nbm_deterministic(
+            deterministic_bulletin,
             forecast_offset_days=2,
         )
 
         self.assertEqual(1, len(rows))
-        self.assertEqual(30, rows[0]['Deterministic_NBM_Gust'])
         self.assertEqual(13, rows[0]['Median (G24P5)'])
+        self.assertEqual({'BTV': 60}, deterministic)
 
 
 class RenderForecastReportTests(unittest.TestCase):

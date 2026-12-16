@@ -87,10 +87,11 @@ days in the current and previous five years to train its Day 1–2 correction
 model. When a live deterministic NBM gust exceeds 25 kt, the forecast uses a
 separate Day 1–2 model that gives twice the weight to historical cases above
 that threshold; otherwise it uses the general model. Day 3 uses the NBM
-deterministic forecast and percentiles, with RRFS F49–F72 peak gusts as a
-candidate model feature. RRFS-era NBM, RRFS, and observed data are cached in
-the trained model bundle and extended from the RRFS archive start date. The
-first training run backfills available RRFS history; later runs fetch missing
+deterministic gust from the NBE bulletin and percentiles from NBP, with RRFS
+F49–F72 peak gusts as a candidate model feature. RRFS-era NBM, RRFS, and
+observed data are cached in the trained model bundle and extended from the
+RRFS archive start date. The first training run backfills available RRFS
+history; later runs fetch missing
 dates and refresh the most recent week. The RRFS-input Day 3 model is enabled
 only when a chronological held-out comparison beats the NBM-only model on
 quantile pinball score; otherwise the NBM-only correction remains active. A

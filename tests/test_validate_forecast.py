@@ -4,8 +4,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -15,10 +16,16 @@ from scripts.forecast_postprocessing import (
     project_non_decreasing,
 )
 from scripts.render_forecast_report import render_forecast_report
+from scripts.update_forecast_verification import (
+    fetch_observed_peak_gust,
+    update_verification_archive,
+)
 from scripts.validate_forecast import (
     EXPECTED_STATIONS,
     PERCENTILES,
+    classify_observed_percentile_band,
     validate_forecast_payload,
+    validate_forecast_verification_archive,
     validate_model_bundle,
 )
 
@@ -121,6 +128,174 @@ class ValidateForecastPayloadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'must be nondecreasing'):
             validate_forecast_payload(payload)
+
+
+class ForecastVerificationTests(unittest.TestCase):
+    @patch('scripts.update_forecast_verification.requests.get')
+    def test_reads_matching_iem_daily_climate_report(self, get):
+        list_response = Mock()
+        list_response.json.return_value = {
+            'data': [{'text_link': 'https://example.test/climate-report'}],
+        }
+        bulletin_response = Mock()
+        bulletin_response.text = (
+            'CLIMATE REPORT\nDECEMBER 12 2026\n'
+            'HIGHEST GUST SPEED 40'
+        )
+        get.side_effect = [list_response, bulletin_response]
+
+        observed = fetch_observed_peak_gust('2026-12-12', 'BTV')
+
+        self.assertEqual(34.76, observed)
+        self.assertEqual(2, get.call_count)
+        self.assertEqual(
+            'https://mesonet.agron.iastate.edu/api/1/nws/afos/list.json',
+            get.call_args_list[0].args[0],
+        )
+        self.assertEqual(
+            {'cccc': 'KBTV', 'pil': 'CLIBTV', 'date': '2026-12-13'},
+            get.call_args_list[0].kwargs['params'],
+        )
+
+    def test_classifies_observation_at_each_ai_percentile_boundary(self):
+        percentiles = [5.0, 10.0, 15.0, 20.0, 25.0]
+        self.assertEqual(
+            'At/below 10th',
+            classify_observed_percentile_band(5.0, percentiles),
+        )
+        self.assertEqual(
+            '10th-25th',
+            classify_observed_percentile_band(10.0, percentiles),
+        )
+        self.assertEqual(
+            '25th-median',
+            classify_observed_percentile_band(15.0, percentiles),
+        )
+        self.assertEqual(
+            'Median-75th',
+            classify_observed_percentile_band(20.0, percentiles),
+        )
+        self.assertEqual(
+            '75th-90th',
+            classify_observed_percentile_band(25.0, percentiles),
+        )
+        self.assertEqual(
+            'Above 90th',
+            classify_observed_percentile_band(26.0, percentiles),
+        )
+
+    def test_archives_forecasts_and_verifies_elapsed_dates(self):
+        payload = make_forecast_payload()
+        for row in payload['forecasts']:
+            for percentile, value in zip(PERCENTILES, (5, 7, 10, 12, 15)):
+                row[f'AI_Adjusted_{percentile}_KT'] = float(value)
+
+        calls = []
+
+        def fetch_observation(forecast_date, station):
+            calls.append((forecast_date, station))
+            return 13.0
+
+        now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
+        archive = update_verification_archive(
+            payload,
+            None,
+            now=now,
+            observation_fetcher=fetch_observation,
+        )
+
+        self.assertEqual(18, len(archive['forecasts']))
+        self.assertEqual(len(EXPECTED_STATIONS), len(calls))
+        verified = [
+            row for row in archive['forecasts']
+            if row['Forecast_Date'] == '2026-12-12'
+        ]
+        self.assertEqual(len(EXPECTED_STATIONS), len(verified))
+        self.assertTrue(
+            all(row['AI_Percentile_Band'] == '75th-90th' for row in verified)
+        )
+        self.assertTrue(
+            all(row['Observed_Peak_Gust_KT'] == 13.0 for row in verified)
+        )
+        validate_forecast_verification_archive(archive)
+
+        invalid_archive = json.loads(json.dumps(archive))
+        invalid_archive['forecasts'][0]['AI_Percentile_Band'] = 'At/below 10th'
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            validate_forecast_verification_archive(invalid_archive)
+
+        repeated_archive = update_verification_archive(
+            payload,
+            archive,
+            now=now,
+            observation_fetcher=fetch_observation,
+        )
+        self.assertEqual(18, len(repeated_archive['forecasts']))
+        self.assertEqual(len(EXPECTED_STATIONS), len(calls))
+
+    def test_discards_forecasts_older_than_the_rolling_retention_window(self):
+        old_payload = make_forecast_payload()
+        old_payload['generated_at_utc'] = '2026-11-13T12:00:00+00:00'
+        for row in old_payload['forecasts']:
+            forecast_day = row['Forecast_Day']
+            row['Forecast_Date'] = (
+                date(2026, 11, 13) + timedelta(days=forecast_day - 1)
+            ).isoformat()
+        old_archive = update_verification_archive(
+            old_payload,
+            None,
+            now=datetime(2026, 11, 13, 12, tzinfo=timezone.utc),
+            observation_fetcher=lambda _forecast_date, _station: None,
+        )
+
+        updated_archive = update_verification_archive(
+            make_forecast_payload(),
+            old_archive,
+            now=datetime(2026, 12, 13, 12, tzinfo=timezone.utc),
+            observation_fetcher=lambda _forecast_date, _station: None,
+        )
+
+        archived_dates = {
+            row['Forecast_Date'] for row in updated_archive['forecasts']
+        }
+        self.assertNotIn('2026-11-13', archived_dates)
+        self.assertIn('2026-11-14', archived_dates)
+
+    def test_report_renders_verified_outcomes_and_downloadable_archive(self):
+        payload = make_forecast_payload()
+        payload['generated_at_utc'] = '2026-12-09T12:00:00+00:00'
+        for row in payload['forecasts']:
+            forecast_day = row['Forecast_Day']
+            row['Forecast_Date'] = (
+                date(2026, 12, 10) + timedelta(days=forecast_day - 1)
+            ).isoformat()
+        now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
+        archive = update_verification_archive(
+            payload,
+            None,
+            now=now,
+            observation_fetcher=lambda _forecast_date, _station: 10.0,
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_dir = Path(temp_dir)
+            render_forecast_report(payload, output_dir, archive)
+
+            report = (output_dir / 'index.html').read_text(encoding='utf-8')
+            self.assertIn('Recent forecast verification', report)
+            self.assertIn('Observed percentile band', report)
+            self.assertIn('verification.json', report)
+            self.assertEqual(3, report.count('class="verification-chart"'))
+            self.assertEqual(18, report.count('class="verification-observed"'))
+            for day in (1, 2, 3):
+                self.assertIn(f'Day {day} lead forecasts', report)
+            self.assertTrue((output_dir / 'verification.json').is_file())
+            self.assertEqual(
+                archive,
+                json.loads(
+                    (output_dir / 'verification.json').read_text(encoding='utf-8')
+                ),
+            )
 
 
 class QdmCalibrationTests(unittest.TestCase):
@@ -234,6 +409,13 @@ class RenderForecastReportTests(unittest.TestCase):
 
             report = (output_dir / 'index.html').read_text(encoding='utf-8')
             self.assertIn('href="forecast.csv"', report)
+            self.assertIn('<details class="day-card" open>', report)
+            self.assertEqual(3, report.count('class="day-card"'))
+            self.assertIn('Deterministic gust', report)
+            self.assertIn('Probabilistic gust', report)
+            self.assertIn('10th to 90th percentiles', report)
+            self.assertIn('Deterministic gust guidance is unavailable for this day.', report)
+            self.assertEqual(3, report.count('aria-label="Probabilistic gust forecast'))
             self.assertIn('Extra &lt;field&gt;', report)
             self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', report)
             self.assertEqual(

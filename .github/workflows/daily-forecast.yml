@@ -30,6 +30,21 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
+      - name: Restore published verification history
+        run: |
+          status="$(curl --silent --show-error \
+            --header 'Cache-Control: no-cache' \
+            --output verification-history.json \
+            --write-out '%{http_code}' \
+            https://robertdhaynes-debug.github.io/WindGust_NBM_AI/verification.json)"
+          if [ "$status" = "404" ]; then
+            echo "No published verification history yet; starting a new archive."
+            printf '{"archive_version": 1, "forecasts": []}\n' > verification-history.json
+          elif [ "$status" != "200" ]; then
+            echo "Could not restore verification history (HTTP $status)." >&2
+            exit 1
+          fi
+
       - name: Apply persisted models
         run: |
           set -o pipefail
@@ -44,11 +59,18 @@ jobs:
             --model-bundle models/windgust_models.joblib \
             --forecast-json forecast-payload.json
 
+      - name: Update forecast verification history
+        run: |
+          python -m scripts.update_forecast_verification \
+            --forecast-json forecast-payload.json \
+            --archive-json verification-history.json
+
       - name: Render static forecast report
         run: |
           python -m scripts.render_forecast_report \
             --forecast-json forecast-payload.json \
-            --output-dir _site
+            --output-dir _site \
+            --verification-json verification-history.json
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

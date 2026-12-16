@@ -56,6 +56,15 @@ secrets are required. The report is available at
 `https://robertdhaynes-debug.github.io/WindGust_NBM_AI/wind_gust_forecast.html`;
 direct data links are `/forecast.csv` and `/forecast.json`.
 
+The report also keeps a rolling 30-day forecast verification history at
+`/verification.json`. Each daily run carries forward the AI-adjusted
+percentiles that were published for each station and forecast day. After the
+valid date, it matches the saved forecast with the observed peak gust from
+IEM's daily climate report and displays the observation's percentile band.
+History is persisted through the published Pages file and older target dates
+are removed as the window advances. If IEM has not published an observation
+yet, the forecast remains pending and is checked again on a later run.
+
 The workflow deploys with GitHub Pages. If Pages has not been enabled for the
 repository, enable it under **Settings → Pages** and select **GitHub Actions**
 as the build and deployment source.
@@ -64,9 +73,13 @@ To write the same structured output locally:
 
 ```sh
 python -m scripts.windgusttraining --mode forecast --output-json forecast-payload.json
+python -m scripts.update_forecast_verification \
+  --forecast-json forecast-payload.json \
+  --archive-json verification-history.json
 python -m scripts.render_forecast_report \
   --forecast-json forecast-payload.json \
-  --output-dir _site
+  --output-dir _site \
+  --verification-json verification-history.json
 ```
 
 The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar

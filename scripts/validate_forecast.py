@@ -11,6 +11,14 @@ import joblib
 
 EXPECTED_STATIONS = frozenset({'BTV', 'RUT', 'MPV', 'SLK', 'MSS', 'PBG'})
 PERCENTILES = ('10th', '25th', 'Median', '75th', '90th')
+VERIFICATION_PERCENTILE_BANDS = (
+    'At/below 10th',
+    '10th-25th',
+    '25th-median',
+    'Median-75th',
+    '75th-90th',
+    'Above 90th',
+)
 REQUIRED_TRAINING_COUNTS = {
     'nbm_records': 1,
     'observation_records': 1,
@@ -67,6 +75,20 @@ def validate_model_bundle(bundle, require_training_summary=False):
 
 def _reject_json_constant(value):
     raise ValueError(f'forecast JSON contains non-finite number {value}')
+
+
+def classify_observed_percentile_band(observed, percentiles):
+    if observed <= percentiles[0]:
+        return VERIFICATION_PERCENTILE_BANDS[0]
+    if observed <= percentiles[1]:
+        return VERIFICATION_PERCENTILE_BANDS[1]
+    if observed <= percentiles[2]:
+        return VERIFICATION_PERCENTILE_BANDS[2]
+    if observed <= percentiles[3]:
+        return VERIFICATION_PERCENTILE_BANDS[3]
+    if observed <= percentiles[4]:
+        return VERIFICATION_PERCENTILE_BANDS[4]
+    return VERIFICATION_PERCENTILE_BANDS[5]
 
 
 def validate_forecast_payload(payload):
@@ -150,6 +172,97 @@ def validate_forecast_payload(payload):
         expected_date = first_day + timedelta(days=day - 1)
         if dates_by_day[day] != {expected_date}:
             raise ValueError(f'Forecast_Date for day {day} must be {expected_date}')
+
+
+def validate_forecast_verification_archive(archive):
+    if not isinstance(archive, dict):
+        raise ValueError('forecast verification archive must be an object')
+    version = archive.get('archive_version')
+    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
+        raise ValueError('forecast verification archive has unsupported archive_version')
+
+    forecasts = archive.get('forecasts')
+    if not isinstance(forecasts, list):
+        raise ValueError('forecast verification archive forecasts must be a list')
+
+    seen = set()
+    for row in forecasts:
+        if not isinstance(row, dict):
+            raise ValueError('every archived forecast must be an object')
+
+        station = row.get('Station')
+        day = row.get('Forecast_Day')
+        forecast_date = row.get('Forecast_Date')
+        if not isinstance(station, str) or station not in EXPECTED_STATIONS:
+            raise ValueError(f'archived forecast has unexpected station {station!r}')
+        if isinstance(day, bool) or not isinstance(day, int) or day not in (1, 2, 3):
+            raise ValueError(f'archived forecast has invalid Forecast_Day {day!r}')
+        try:
+            date.fromisoformat(forecast_date)
+        except (TypeError, ValueError) as error:
+            raise ValueError('archived Forecast_Date must be an ISO 8601 date') from error
+
+        issued_at = row.get('Forecast_Issued_At_UTC')
+        _validate_timestamp(issued_at, 'Forecast_Issued_At_UTC')
+        key = (issued_at, forecast_date, day, station)
+        if key in seen:
+            raise ValueError(f'duplicate archived forecast for {key!r}')
+        seen.add(key)
+
+        adjusted_percentiles = []
+        for percentile in PERCENTILES:
+            field = f'AI_Adjusted_{percentile}_KT'
+            value = row.get(field)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(
+                    f'archived forecast needs a finite, non-negative {field}'
+                )
+            adjusted_percentiles.append(value)
+        if any(
+            lower > upper
+            for lower, upper in zip(adjusted_percentiles, adjusted_percentiles[1:])
+        ):
+            raise ValueError(
+                'archived AI-adjusted percentiles must be nondecreasing'
+            )
+
+        checked_at = row.get('Observation_Checked_At_UTC')
+        if checked_at is not None:
+            _validate_timestamp(checked_at, 'Observation_Checked_At_UTC')
+
+        observed = row.get('Observed_Peak_Gust_KT')
+        band = row.get('AI_Percentile_Band')
+        verified_at = row.get('Verified_At_UTC')
+        if observed is None:
+            if band is not None or verified_at is not None:
+                raise ValueError(
+                    'unverified archived forecasts cannot have a percentile band or Verified_At_UTC'
+                )
+        else:
+            if (
+                isinstance(observed, bool)
+                or not isinstance(observed, (int, float))
+                or not math.isfinite(observed)
+                or observed < 0
+            ):
+                raise ValueError(
+                    'Observed_Peak_Gust_KT must be finite and non-negative'
+                )
+            if band not in VERIFICATION_PERCENTILE_BANDS:
+                raise ValueError('verified forecasts need a valid AI_Percentile_Band')
+            if band != classify_observed_percentile_band(
+                observed,
+                adjusted_percentiles,
+            ):
+                raise ValueError(
+                    'AI_Percentile_Band does not match the observed gust and percentiles'
+                )
+            _validate_timestamp(verified_at, 'Verified_At_UTC')
 
 
 def main(argv=None):

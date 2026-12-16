@@ -139,7 +139,7 @@ def _retain_raw_spread(adjusted, raw, fraction):
     return result
 
 
-def _pinball_score(predictions, observations):
+def pinball_score(predictions, observations):
     errors = observations[:, np.newaxis] - predictions
     losses = np.maximum(
         QUANTILE_LEVELS * errors,
@@ -275,7 +275,7 @@ def fit_qdm_calibration(
         validation_stations,
         tuning_references,
     )
-    baseline_score = _pinball_score(
+    baseline_score = pinball_score(
         _project_rows(_retain_raw_spread(
             validation_predictions,
             validation_raw_quantiles,
@@ -296,7 +296,7 @@ def fit_qdm_calibration(
             validation_raw_quantiles,
             RAW_SPREAD_FRACTION,
         )
-        score = _pinball_score(
+        score = pinball_score(
             _project_rows(blended),
             validation_observations,
         )

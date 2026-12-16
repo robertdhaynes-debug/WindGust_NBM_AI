@@ -86,12 +86,19 @@ The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar
 days in the current and previous five years to train its Day 1–2 correction
 model. When a live deterministic NBM gust exceeds 25 kt, the forecast uses a
 separate Day 1–2 model that gives twice the weight to historical cases above
-that threshold; otherwise it uses the general model. Day 3 uses a separate
-NBM-only correction trained at the matching forecast lead. RRFS is evaluated
-as a separate, bounded nudge and is applied
-only when a time-ordered held-out check improves the NBM-only median forecast;
-otherwise its raw peak gust is shown separately. Adjusted percentiles use a
-quantile-delta mapping calibrated from expanding-window out-of-sample
+that threshold; otherwise it uses the general model. Day 3 uses the NBM
+deterministic forecast and percentiles, with RRFS F49–F72 peak gusts as a
+candidate model feature. RRFS-era NBM, RRFS, and observed data are cached in
+the trained model bundle and extended from the RRFS archive start date. The
+first training run backfills available RRFS history; later runs fetch missing
+dates and refresh the most recent week. The RRFS-input Day 3 model is enabled
+only when a chronological held-out comparison beats the NBM-only model on
+quantile pinball score; otherwise the NBM-only correction remains active. A
+separately validated, bounded RRFS nudge is
+available only when the RRFS-input model is not used. The report displays the
+NBM deterministic forecast, its AI-adjusted value, and the RRFS peak gust
+separately. Adjusted percentiles use a quantile-delta mapping calibrated from
+expanding-window out-of-sample
 predictions. Its damping weight is selected on later held-out dates using
 pinball loss and remains zero unless calibration improves on the base model.
 At least 35% of the raw NBM percentile offsets are retained around the

@@ -56,13 +56,17 @@ def _deterministic_chart(row):
 
     plot_x = 92
     plot_width = 236
-    axis_max = _axis_max(row[field] for field in fields)
-    ticks = _axis_ticks(axis_max, plot_x, plot_width, 18, 68, 11)
+    labels = [('Raw NBM', fields[0], 'raw'), ('AI-adjusted', fields[1], 'adjusted')]
+    if 'RRFS_Peak_Gust_KT' in row:
+        rrfs_label = 'RRFS'
+        if row.get('RRFS_Peak_Forecast_Hour'):
+            rrfs_label += f' {row["RRFS_Peak_Forecast_Hour"]}'
+        labels.append((html.escape(rrfs_label), 'RRFS_Peak_Gust_KT', 'rrfs'))
+    axis_max = _axis_max(row[field] for _, field, _ in labels)
+    ticks = _axis_ticks(axis_max, plot_x, plot_width, 15, 80, 92)
     bars = []
-    for y, field, label, css_class in (
-        (29, fields[0], 'Raw', 'raw'),
-        (53, fields[1], 'AI-adjusted', 'adjusted'),
-    ):
+    row_positions = (22, 46, 70) if len(labels) == 3 else (30, 56)
+    for y, (label, field, css_class) in zip(row_positions, labels):
         width = row[field] / axis_max * plot_width
         bars.append(
             f'<text class="chart-row-label" x="8" y="{y + 10}">{label}</text>'
@@ -73,8 +77,9 @@ def _deterministic_chart(row):
             f'{row[field]:g}</text>'
         )
     return (
-        '<svg class="mini-chart" viewBox="0 0 360 78" role="img" '
-        f'aria-label="Raw and AI-adjusted deterministic gusts in knots">'
+        '<svg class="mini-chart" viewBox="0 0 360 98" role="img" '
+        f'aria-label="{"NBM and RRFS" if len(labels) == 3 else "NBM"} '
+        'deterministic gusts in knots">'
         f'{ticks}{"".join(bars)}</svg>'
     )
 
@@ -154,22 +159,6 @@ def _percentile_tiles(row):
     return ''.join(tiles)
 
 
-def _forecast_values_table(row):
-    headers = ''.join(
-        f'<th scope="col">{html.escape(column.replace("_", " "))}</th>'
-        for column in row
-    )
-    cells = ''.join(
-        f'<td>{html.escape(str(value))}</td>' for value in row.values()
-    )
-    return (
-        '<details class="values-details"><summary>Show all forecast values'
-        '</summary><div class="table-scroll"><table><thead><tr>'
-        f'{headers}</tr></thead><tbody><tr>{cells}</tr></tbody></table></div>'
-        '</details>'
-    )
-
-
 def _forecast_card(row):
     station = html.escape(row['Station'])
     forecast_date = html.escape(row['Forecast_Date'])
@@ -184,8 +173,7 @@ def _forecast_card(row):
         '<p class="panel-note">p10–p90 range · p25–p75 band · median tick</p>'
         '<div class="percentile-grid">'
         f'{_percentile_tiles(row)}</div>'
-        f'{_probabilistic_chart(row)}</section>'
-        f'{_forecast_values_table(row)}</div></article>'
+        f'{_probabilistic_chart(row)}</section></div></article>'
     )
 
 
@@ -389,6 +377,7 @@ def render_forecast_report(payload, output_dir, verification_archive=None):
     .chart-value-label {{ fill: #e2e8f0; font-size: 10px; font-weight: 700; }}
     .deterministic-bar.raw {{ fill: #64748b; }}
     .deterministic-bar.adjusted {{ fill: #34d399; }}
+    .deterministic-bar.rrfs {{ fill: #fbbf24; }}
     .percentile-grid {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .3rem; margin-top: .55rem; }}
     .percentile-tile {{ display: flex; min-width: 0; flex-direction: column; align-items: center; gap: .2rem; padding: .45rem .15rem; border: 1px solid #33415588; border-radius: .45rem; background: #02061766; }}
     .percentile-tile span, .verification-value span {{ color: #94a3b8; font-size: .58rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }}
@@ -400,11 +389,6 @@ def render_forecast_report(payload, output_dir, verification_archive=None):
     .percentile-range {{ stroke: #38bdf8; stroke-width: 2.5; }}
     .percentile-box {{ fill: #14b8a6; fill-opacity: .5; }}
     .percentile-median {{ stroke: #f8fafc; stroke-width: 2; }}
-    .values-details > summary {{ padding: .35rem .1rem; color: #818cf8; font-size: .75rem; font-weight: 700; cursor: pointer; }}
-    .table-scroll {{ overflow-x: auto; }}
-    table {{ width: 100%; border-collapse: collapse; white-space: nowrap; font-size: .72rem; }}
-    th, td {{ padding: .5rem .65rem; border-bottom: 1px solid #33415588; text-align: left; }}
-    th {{ color: #94a3b8; font-size: .65rem; text-transform: uppercase; }}
     .empty-note {{ margin: 0; padding: .7rem; color: #fbbf24; font-size: .78rem; }}
     .verification-list {{ gap: .7rem; }}
     .verification-entry {{ padding: .7rem; border: 1px solid #33415588; border-radius: .75rem; background: #0f172a99; }}

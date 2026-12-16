@@ -15,6 +15,8 @@ from scripts.forecast_postprocessing import (
     fit_qdm_calibration,
     project_non_decreasing,
 )
+from scripts.day3_rrfs_model import fit_validated_day3_rrfs_model
+from scripts.nbm_forecast import parse_nbm_forecast
 from scripts.render_forecast_report import render_forecast_report
 from scripts.update_forecast_verification import (
     fetch_observed_peak_gust,
@@ -44,9 +46,11 @@ def make_forecast_payload():
             for prefix in ('Raw', 'AI_Adjusted'):
                 for percentile in PERCENTILES:
                     row[f'{prefix}_{percentile}_KT'] = 10.0
-            if day in (1, 2):
-                row['Raw_Det_Gust_KT'] = 10.0
-                row['AI_Adjusted_Det_Gust_KT'] = 10.0
+            row['Raw_Det_Gust_KT'] = 10.0
+            row['AI_Adjusted_Det_Gust_KT'] = 10.0
+            if day == 3:
+                row['RRFS_Peak_Gust_KT'] = 12.0
+                row['RRFS_Peak_Forecast_Hour'] = 'F53'
             rows.append(row)
     return {
         'generated_at_utc': '2026-12-12T12:00:00+00:00',
@@ -66,6 +70,7 @@ def make_model_bundle():
             'day1_2_samples': 400,
             'day3_nbm_records': 500,
             'day3_samples': 400,
+            'day3_rrfs_samples': 0,
         },
     }
 
@@ -86,6 +91,21 @@ class ValidateModelBundleTests(unittest.TestCase):
         del bundle['training_summary']
 
         validate_model_bundle(bundle)
+
+    def test_requires_day_three_rrfs_model_to_pass_holdout_validation(self):
+        bundle = make_model_bundle()
+        bundle['day3_rrfs'] = {
+            'model': object(),
+            'scaler': object(),
+            'features': ['RRFS_Peak_Gust_KT'],
+            'validation': {
+                'nbm_only_pinball': 1.0,
+                'rrfs_pinball': 1.0,
+            },
+        }
+
+        with self.assertRaisesRegex(ValueError, 'improved held-out pinball score'):
+            validate_model_bundle(bundle)
 
     def test_requires_summary_after_training(self):
         bundle = make_model_bundle()
@@ -111,6 +131,14 @@ class ValidateForecastPayloadTests(unittest.TestCase):
         payload['forecasts'][0]['AI_Adjusted_Median_KT'] = float('nan')
 
         with self.assertRaisesRegex(ValueError, 'finite, non-negative'):
+            validate_forecast_payload(payload)
+
+    def test_requires_day_three_deterministic_values(self):
+        payload = make_forecast_payload()
+        row = next(row for row in payload['forecasts'] if row['Forecast_Day'] == 3)
+        del row['Raw_Det_Gust_KT']
+
+        with self.assertRaisesRegex(ValueError, 'Raw_Det_Gust_KT'):
             validate_forecast_payload(payload)
 
     def test_rejects_non_consecutive_forecast_dates(self):
@@ -370,6 +398,122 @@ class QdmCalibrationTests(unittest.TestCase):
         self.assertEqual(sorted(calibrated), calibrated)
 
 
+class Day3RRFSModelTests(unittest.TestCase):
+    def make_training_frame(self, days=50):
+        rows = []
+        station_offsets = dict(zip(EXPECTED_STATIONS, range(len(EXPECTED_STATIONS))))
+        for day in range(days):
+            date_value = (date(2026, 8, 17) + timedelta(days=day)).isoformat()
+            signal = ((day % 9) - 4) * 0.8
+            for station, offset in station_offsets.items():
+                raw_quantiles = [
+                    10.0 + offset,
+                    15.0 + offset,
+                    20.0 + offset,
+                    25.0 + offset,
+                    30.0 + offset,
+                ]
+                observed = raw_quantiles[2] + signal
+                row = {
+                    'Date': date_value,
+                    'Station': station,
+                    'Observed_Peak_Gust_KT': observed,
+                    'NBM_Spread_90_10': 20.0,
+                    'Deterministic_NBM_Gust': raw_quantiles[2],
+                    'RRFS_Peak_Gust_KT': raw_quantiles[2] + signal,
+                }
+                for percentile, value in zip(PERCENTILES, raw_quantiles):
+                    row[percentile] = value
+                    row[f'Bias_{percentile}'] = observed - value
+                rows.append(row)
+        return pd.DataFrame(rows)
+
+    def test_uses_rrfs_only_when_chronological_holdout_improves(self):
+        frame = self.make_training_frame()
+
+        model_bundle, validation = fit_validated_day3_rrfs_model(
+            frame,
+            frame,
+            [
+                *PERCENTILES,
+                'NBM_Spread_90_10',
+                'Deterministic_NBM_Gust',
+            ],
+            [f'Bias_{percentile}' for percentile in PERCENTILES],
+            list(PERCENTILES),
+        )
+
+        self.assertIsNotNone(model_bundle)
+        self.assertLess(
+            validation['rrfs_pinball'],
+            validation['nbm_only_pinball'],
+        )
+        self.assertEqual('RRFS_Peak_Gust_KT', model_bundle['features'][-1])
+        saved_bundle = make_model_bundle()
+        saved_bundle['day3_rrfs'] = model_bundle
+        validate_model_bundle(saved_bundle)
+
+    def test_disables_rrfs_model_when_too_few_dates_for_holdout(self):
+        frame = self.make_training_frame(days=12)
+
+        model_bundle, validation = fit_validated_day3_rrfs_model(
+            frame,
+            frame,
+            [
+                *PERCENTILES,
+                'NBM_Spread_90_10',
+                'Deterministic_NBM_Gust',
+            ],
+            [f'Bias_{percentile}' for percentile in PERCENTILES],
+            list(PERCENTILES),
+        )
+
+        self.assertIsNone(model_bundle)
+        self.assertIn('need at least', validation['reason'])
+
+    def test_keeps_nbm_baseline_when_rrfs_does_not_improve_holdout(self):
+        frame = self.make_training_frame()
+        frame['RRFS_Peak_Gust_KT'] = 20.0
+
+        model_bundle, validation = fit_validated_day3_rrfs_model(
+            frame,
+            frame,
+            [
+                *PERCENTILES,
+                'NBM_Spread_90_10',
+                'Deterministic_NBM_Gust',
+            ],
+            [f'Bias_{percentile}' for percentile in PERCENTILES],
+            list(PERCENTILES),
+        )
+
+        self.assertIsNone(model_bundle)
+        self.assertIn('did not improve', validation['reason'])
+
+
+class NBMParsingTests(unittest.TestCase):
+    def test_day_three_parsing_includes_nbm_deterministic_gust(self):
+        bulletin = '\n'.join([
+            'KBTV NBM FORECAST',
+            'GST 10 20 30',
+            'G24P1 5 6 7',
+            'G24P2 8 9 10',
+            'G24P5 11 12 13',
+            'G24P7 14 15 16',
+            'G24P9 17 18 19',
+        ])
+
+        rows = parse_nbm_forecast(
+            bulletin,
+            date(2026, 12, 16),
+            forecast_offset_days=2,
+        )
+
+        self.assertEqual(1, len(rows))
+        self.assertEqual(30, rows[0]['Deterministic_NBM_Gust'])
+        self.assertEqual(13, rows[0]['Median (G24P5)'])
+
+
 class RenderForecastReportTests(unittest.TestCase):
     def test_runs_as_a_script_from_outside_the_repository(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -417,10 +561,13 @@ class RenderForecastReportTests(unittest.TestCase):
             self.assertIn('Deterministic gust', report)
             self.assertIn('Probabilistic gust', report)
             self.assertIn('AI-adjusted 10th to 90th percentile range', report)
-            self.assertIn('Deterministic guidance unavailable.', report)
+            self.assertEqual(6, report.count('aria-label="NBM and RRFS deterministic'))
+            self.assertEqual(6, report.count('class="deterministic-bar rrfs"'))
             self.assertEqual(18, report.count('aria-label="AI-adjusted 10th to 90th'))
-            self.assertIn('Extra &lt;field&gt;', report)
-            self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', report)
+            self.assertIn('Raw 10.0 kt', report)
+            self.assertNotIn('Show all forecast values', report)
+            self.assertNotIn('class="table-scroll"', report)
+            self.assertNotIn('Extra &lt;field&gt;', report)
             self.assertEqual(
                 report,
                 (output_dir / 'wind_gust_forecast.html').read_text(encoding='utf-8'),

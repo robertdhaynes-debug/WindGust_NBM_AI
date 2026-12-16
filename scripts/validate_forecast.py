@@ -55,6 +55,36 @@ def validate_model_bundle(bundle, require_training_summary=False):
         if not isinstance(features, list) or not features:
             raise ValueError(f'{model_name} model features must be a non-empty list')
 
+    rrfs_model = bundle.get('day3_rrfs')
+    if rrfs_model is not None:
+        if not isinstance(rrfs_model, dict):
+            raise ValueError('day3_rrfs model must be an object')
+        if rrfs_model.get('model') is None or rrfs_model.get('scaler') is None:
+            raise ValueError('day3_rrfs model or scaler is missing')
+        rrfs_features = rrfs_model.get('features')
+        if (
+            not isinstance(rrfs_features, list)
+            or 'RRFS_Peak_Gust_KT' not in rrfs_features
+        ):
+            raise ValueError('day3_rrfs model must include the RRFS peak gust feature')
+        validation = rrfs_model.get('validation')
+        if not isinstance(validation, dict):
+            raise ValueError('day3_rrfs model is missing validation results')
+        baseline_score = validation.get('nbm_only_pinball')
+        rrfs_score = validation.get('rrfs_pinball')
+        if (
+            isinstance(baseline_score, bool)
+            or not isinstance(baseline_score, (int, float))
+            or not math.isfinite(baseline_score)
+            or isinstance(rrfs_score, bool)
+            or not isinstance(rrfs_score, (int, float))
+            or not math.isfinite(rrfs_score)
+            or rrfs_score >= baseline_score
+        ):
+            raise ValueError(
+                'day3_rrfs validation must show improved held-out pinball score'
+            )
+
     training_summary = bundle.get('training_summary')
     if training_summary is None:
         if require_training_summary:
@@ -71,6 +101,13 @@ def validate_model_bundle(bundle, require_training_summary=False):
             raise ValueError(
                 f'training_summary.{name} is {count}; expected at least {minimum}'
             )
+    rrfs_count = training_summary.get('day3_rrfs_samples')
+    if rrfs_count is not None and (
+        isinstance(rrfs_count, bool)
+        or not isinstance(rrfs_count, int)
+        or rrfs_count < 0
+    ):
+        raise ValueError('training_summary.day3_rrfs_samples must be a non-negative integer')
 
 
 def _reject_json_constant(value):
@@ -130,8 +167,9 @@ def validate_forecast_payload(payload):
             for prefix in ('Raw', 'AI_Adjusted')
             for percentile in PERCENTILES
         ]
-        if day in (1, 2):
-            required_fields.extend(('Raw_Det_Gust_KT', 'AI_Adjusted_Det_Gust_KT'))
+        required_fields.extend(('Raw_Det_Gust_KT', 'AI_Adjusted_Det_Gust_KT'))
+        if 'RRFS_Peak_Gust_KT' in row:
+            required_fields.append('RRFS_Peak_Gust_KT')
         for field in required_fields:
             value = row.get(field)
             if (

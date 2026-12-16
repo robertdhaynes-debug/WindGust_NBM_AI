@@ -97,8 +97,9 @@ only when a chronological held-out comparison beats the NBM-only model on
 quantile pinball score; otherwise the NBM-only correction remains active. A
 separately validated, bounded RRFS nudge is
 available only when the RRFS-input model is not used. The report displays the
-NBM deterministic forecast, its AI-adjusted value, and the RRFS peak gust
-separately. Adjusted percentiles use a quantile-delta mapping calibrated from
+NBM deterministic forecast and its AI-adjusted value; RRFS remains an internal
+Day 3 model input and is not shown as a separate deterministic forecast.
+Adjusted percentiles use a quantile-delta mapping calibrated from
 expanding-window out-of-sample
 predictions. Its damping weight is selected on later held-out dates using
 pinball loss and remains zero unless calibration improves on the base model.

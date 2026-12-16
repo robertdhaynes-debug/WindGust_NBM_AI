@@ -660,10 +660,11 @@ for day_offset, label, fxx_range in [
                     timeout=15,
                 )
                 deterministic_response.raise_for_status()
-                lead_days = (target_dt.date() - dt.date()).days
+                # The selected NBP bulletin uses its first percentile column for this target.
+                # Match it with the first 24-hour pair in the corresponding NBE bulletin.
                 deterministic_by_station = parse_nbm_deterministic(
                     deterministic_response.text,
-                    lead_days,
+                    forecast_offset_days=0,
                 )
                 missing_deterministic = (
                     set(target_stations) - set(deterministic_by_station)
@@ -1362,7 +1363,7 @@ if (
             for idx, (_, row) in enumerate(rrfs_model_rows.iterrows())
         }
 elif df_live_nbm_day3.empty:
-    print("No lead-matched NBM Day 3 data; only raw RRFS values can be reported.")
+    print("No lead-matched NBM Day 3 data; the Day 3 forecast is unavailable.")
 
 day3_results = []
 percentile_labels = ['10th', '25th', 'Median', '75th', '90th']
@@ -1429,10 +1430,6 @@ for station in target_stations:
             1,
         )
 
-    rrfs_station = rrfs_live_by_station.get(station)
-    if rrfs_station is not None:
-        result['RRFS_Peak_Gust_KT'] = round(rrfs_station['RRFS_Peak_Gust_KT'], 1)
-        result['RRFS_Peak_Forecast_Hour'] = rrfs_station['Peak_Forecast_Hour']
     day3_results.append(result)
 
 if rrfs_nudge_weight == 0:

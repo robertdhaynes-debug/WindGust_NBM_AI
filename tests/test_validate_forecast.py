@@ -504,7 +504,7 @@ class NBMParsingTests(unittest.TestCase):
         deterministic_bulletin = '\n'.join([
             'KBTV NBM NBE GUIDANCE',
             'FHR 23 35|47 59|71 83',
-            'GST 10 20|30 40|50 60',
+            'GST 4|7 8|10 6|3',
         ])
 
         rows = parse_nbm_forecast(
@@ -516,10 +516,15 @@ class NBMParsingTests(unittest.TestCase):
             deterministic_bulletin,
             forecast_offset_days=2,
         )
+        live_deterministic = parse_nbm_deterministic(
+            deterministic_bulletin,
+            forecast_offset_days=0,
+        )
 
         self.assertEqual(1, len(rows))
         self.assertEqual(13, rows[0]['Median (G24P5)'])
-        self.assertEqual({'BTV': 60}, deterministic)
+        self.assertEqual({'BTV': 6}, deterministic)
+        self.assertEqual({'BTV': 7}, live_deterministic)
 
 
 class RenderForecastReportTests(unittest.TestCase):
@@ -569,8 +574,9 @@ class RenderForecastReportTests(unittest.TestCase):
             self.assertIn('Deterministic gust', report)
             self.assertIn('Probabilistic gust', report)
             self.assertIn('AI-adjusted 10th to 90th percentile range', report)
-            self.assertEqual(6, report.count('aria-label="NBM and RRFS deterministic'))
-            self.assertEqual(6, report.count('class="deterministic-bar rrfs"'))
+            self.assertEqual(18, report.count('aria-label="NBM deterministic gusts in knots"'))
+            self.assertNotIn('RRFS F53', report)
+            self.assertNotIn('class="deterministic-bar rrfs"', report)
             self.assertEqual(18, report.count('aria-label="AI-adjusted 10th to 90th'))
             self.assertIn('Raw 10.0 kt', report)
             self.assertNotIn('Show all forecast values', report)

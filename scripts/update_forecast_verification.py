@@ -99,7 +99,9 @@ def _archive_row(forecast, issued_at):
         'Verified_At_UTC': None,
     }
     for percentile in PERCENTILES:
+        raw_field = f'Raw_{percentile}_KT'
         field = f'AI_Adjusted_{percentile}_KT'
+        row[raw_field] = forecast[raw_field]
         row[field] = forecast[field]
     return row
 

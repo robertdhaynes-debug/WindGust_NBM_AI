@@ -245,7 +245,14 @@ class ForecastVerificationTests(unittest.TestCase):
         self.assertTrue(
             all(row['Observed_Peak_Gust_KT'] == 13.0 for row in verified)
         )
+        self.assertTrue(all(row['Raw_Median_KT'] == 10.0 for row in verified))
         validate_forecast_verification_archive(archive)
+
+        legacy_archive = json.loads(json.dumps(archive))
+        for row in legacy_archive['forecasts']:
+            for percentile in PERCENTILES:
+                row.pop(f'Raw_{percentile}_KT')
+        validate_forecast_verification_archive(legacy_archive)
 
         invalid_archive = json.loads(json.dumps(archive))
         invalid_archive['forecasts'][0]['AI_Percentile_Band'] = 'At/below 10th'
@@ -292,6 +299,20 @@ class ForecastVerificationTests(unittest.TestCase):
     def test_report_renders_verified_outcomes_and_downloadable_archive(self):
         payload = make_forecast_payload()
         payload['generated_at_utc'] = '2026-12-09T12:00:00+00:00'
+        verified_forecast = next(
+            row for row in payload['forecasts']
+            if row['Station'] == 'BTV' and row['Forecast_Day'] == 1
+        )
+        for percentile, value in zip(
+            PERCENTILES,
+            (20.4, 21.4, 22.4, 23.4, 24.4),
+        ):
+            verified_forecast[f'AI_Adjusted_{percentile}_KT'] = value
+        for percentile, value in zip(
+            PERCENTILES,
+            (19.4, 20.4, 21.4, 22.4, 23.4),
+        ):
+            verified_forecast[f'Raw_{percentile}_KT'] = value
         for row in payload['forecasts']:
             forecast_day = row['Forecast_Day']
             row['Forecast_Date'] = (
@@ -302,7 +323,11 @@ class ForecastVerificationTests(unittest.TestCase):
             payload,
             None,
             now=now,
-            observation_fetcher=lambda _forecast_date, _station: 10.0,
+            observation_fetcher=lambda forecast_date, station: (
+                21.7
+                if forecast_date == '2026-12-10' and station == 'BTV'
+                else 10.0
+            ),
         )
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -314,6 +339,11 @@ class ForecastVerificationTests(unittest.TestCase):
             self.assertIn('Day 2 Verification', report)
             self.assertIn('Day 3 Verification', report)
             self.assertIn('verification.json', report)
+            self.assertIn('AI-adjusted (ML)', report)
+            self.assertIn('Raw NBM', report)
+            self.assertIn('22.4 kt', report)
+            self.assertIn('+0.7 kt', report)
+            self.assertIn('-0.3 kt', report)
             self.assertEqual(18, report.count('class="mini-chart verification-chart"'))
             self.assertEqual(18, report.count('class="observed-marker"'))
             for day in (1, 2, 3):

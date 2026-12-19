@@ -170,17 +170,46 @@ def _forecast_card(row):
     )
 
 
+def _verification_percentile_row(row, prefix, label):
+    observed = row['Observed_Peak_Gust_KT']
+    tiles = []
+    for percentile in ('10th', '25th', 'Median', '75th', '90th'):
+        forecast = row[f'{prefix}_{percentile}_KT']
+        difference = round(forecast - observed, 1)
+        if difference == 0:
+            difference = 0.0
+        median_class = (
+            ' verification-median-value' if percentile == 'Median' else ''
+        )
+        tiles.append(
+            f'<div class="verification-value{median_class}">'
+            f'<span>{html.escape(percentile)}</span>'
+            f'<strong>{forecast:.1f} kt</strong>'
+            f'<small title="Forecast minus observed">{difference:+.1f} kt'
+            '</small></div>'
+        )
+    return (
+        '<div class="verification-series">'
+        f'<h5>{html.escape(label)}</h5>'
+        f'<div class="verification-values">{"".join(tiles)}</div>'
+        '</div>'
+    )
+
+
 def _verification_entry(row):
     forecast_date = html.escape(row['Forecast_Date'])
     issued_at = html.escape(row['Forecast_Issued_At_UTC'][:16].replace('T', ' '))
     band = html.escape(row['AI_Percentile_Band'])
-    tiles = ''.join(
-        '<div class="verification-value">'
-        f'<span>{html.escape(percentile)}</span>'
-        f'<strong>{row[f"AI_Adjusted_{percentile}_KT"]:.1f}</strong>'
-        '</div>'
-        for percentile in ('10th', '25th', 'Median', '75th', '90th')
+    percentile_rows = _verification_percentile_row(
+        row,
+        'AI_Adjusted',
+        'AI-adjusted (ML)',
     )
+    if all(
+        f'Raw_{percentile}_KT' in row
+        for percentile in ('10th', '25th', 'Median', '75th', '90th')
+    ):
+        percentile_rows += _verification_percentile_row(row, 'Raw', 'Raw NBM')
     return (
         '<section class="verification-entry">'
         '<div class="verification-entry-header">'
@@ -189,7 +218,7 @@ def _verification_entry(row):
         f'<span class="observed-value">{row["Observed_Peak_Gust_KT"]:.1f} kt'
         '</span></div>'
         f'{_verification_chart(row)}'
-        f'<div class="verification-values">{tiles}</div>'
+        f'{percentile_rows}'
         f'<p class="percentile-band">Observed band: <strong>{band}</strong></p>'
         '</section>'
     )
@@ -255,7 +284,8 @@ def _verification_panel(day, archive):
         f'<div class="panel-heading"><h2>Day {day} verification</h2>'
         '<p>Observed daily gust plotted against the saved AI-adjusted '
         'percentile forecast. Thin line: p10–p90; band: p25–p75; '
-        'tick: median; red dot: observation.</p></div>'
+        'tick: median; red dot: observation. Each row lists forecast values '
+        'in kt and signed forecast-minus-observation differences.</p></div>'
         f'<div class="station-grid">{cards}</div></section>'
     )
 
@@ -389,9 +419,13 @@ def render_forecast_report(payload, output_dir, verification_archive=None):
     .verification-entry-header small {{ display: block; margin-top: .2rem; color: #64748b; font-size: .62rem; }}
     .observed-value {{ padding: .35rem .5rem; color: #fda4af; font-family: ui-monospace, monospace; font-size: .8rem; font-weight: 900; white-space: nowrap; border: 1px solid #9f123944; border-radius: .5rem; background: #4c051966; }}
     .observed-marker {{ fill: #fb7185; stroke: #fff; stroke-width: 2; }}
+    .verification-series {{ margin-top: .45rem; }}
+    .verification-series h5 {{ margin: 0 0 .25rem; color: #94a3b8; font-size: .62rem; font-weight: 800; }}
     .verification-values {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .25rem; }}
     .verification-value {{ display: flex; min-width: 0; flex-direction: column; align-items: center; gap: .15rem; padding: .35rem .1rem; border-radius: .35rem; background: #02061755; }}
     .verification-value strong {{ color: #e2e8f0; font-family: ui-monospace, monospace; font-size: .7rem; }}
+    .verification-value small {{ color: #94a3b8; font-family: ui-monospace, monospace; font-size: .55rem; white-space: nowrap; }}
+    .verification-median-value {{ outline: 1px solid #0e749066; }}
     .percentile-band {{ margin: .5rem 0 0; color: #94a3b8; font-size: .68rem; }}
     .percentile-band strong {{ color: #fda4af; }}
     footer {{ margin-top: 2rem; padding-top: 1rem; color: #64748b; font-size: .75rem; text-align: center; border-top: 1px solid #263449; }}

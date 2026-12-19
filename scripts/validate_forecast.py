@@ -268,6 +268,31 @@ def validate_forecast_verification_archive(archive):
             raise ValueError(
                 'archived AI-adjusted percentiles must be nondecreasing'
             )
+        raw_fields = [f'Raw_{percentile}_KT' for percentile in PERCENTILES]
+        raw_field_presence = [field in row for field in raw_fields]
+        if any(raw_field_presence) and not all(raw_field_presence):
+            raise ValueError(
+                'archived raw NBM percentiles must be present as a complete set'
+            )
+        if all(raw_field_presence):
+            raw_percentiles = []
+            for field in raw_fields:
+                value = row[field]
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    raise ValueError(
+                        f'archived forecast needs a finite, non-negative {field}'
+                    )
+                raw_percentiles.append(value)
+            if any(
+                lower > upper
+                for lower, upper in zip(raw_percentiles, raw_percentiles[1:])
+            ):
+                raise ValueError('archived raw NBM percentiles must be nondecreasing')
 
         checked_at = row.get('Observation_Checked_At_UTC')
         if checked_at is not None:

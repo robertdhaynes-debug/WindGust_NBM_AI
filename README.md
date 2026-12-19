@@ -57,10 +57,12 @@ secrets are required. The report is available at
 direct data links are `/forecast.csv` and `/forecast.json`.
 
 The report also keeps a rolling 30-day forecast verification history at
-`/verification.json`. Each daily run carries forward the AI-adjusted
-percentiles that were published for each station and forecast day. After the
-valid date, it matches the saved forecast with the observed peak gust from
-IEM's daily climate report and displays the observation's percentile band.
+`/verification.json`. Each daily run carries forward the raw NBM and
+AI-adjusted percentiles that were published for each station and forecast
+day. After the valid date, it matches the saved forecasts with the observed
+peak gust from IEM's daily climate report and displays both percentile sets
+along with each forecast's signed difference from the observation and the
+AI-adjusted observation percentile band.
 History is persisted through the published Pages file and older target dates
 are removed as the window advances. If IEM has not published an observation
 yet, the forecast remains pending and is checked again on a later run.

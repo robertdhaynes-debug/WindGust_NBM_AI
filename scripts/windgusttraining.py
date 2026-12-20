@@ -13,7 +13,7 @@ Original file is located at
 # !pip install herbie-data
 
 """### Multi-Year Historical Dataset Expansion (Fast Multi-threaded Fetching)
-This script retrieves NBM text-bulletin percentiles, actual IEM climate observations, and HRRR forecast parameters for the current and previous five calendar years over the last 21 days.
+This script retrieves NBM text-bulletin percentiles, actual IEM climate observations, and HRRR forecast parameters for the current and previous five calendar years over the last 30 days.
 """
 
 import concurrent.futures
@@ -102,7 +102,7 @@ if now_utc.hour < 4:
 else:
     today = now_utc.date()
 
-target_days_base = [today - timedelta(days=i) for i in range(1, 22)]
+target_days_base = [today - timedelta(days=i) for i in range(1, 31)]
 
 # Dynamically generate the list of target years based on the run time (current year + 5 previous years)
 current_year = today.year
@@ -477,28 +477,23 @@ if (
         high_wind_model = None
         if 'Deterministic_NBM_Gust' in df_multi_train.columns:
             high_wind_mask = (
-                df_multi_train['Deterministic_NBM_Gust'] > HIGH_WIND_THRESHOLD_KT
+                (df_multi_train['Deterministic_NBM_Gust'] > HIGH_WIND_THRESHOLD_KT)
+                | (df_multi_train['Median (G24P5)'].astype(float) > HIGH_WIND_THRESHOLD_KT)
             ).to_numpy()
-            if high_wind_mask.sum() > 10:
-                sample_weights = np.where(high_wind_mask, HIGH_WIND_SAMPLE_WEIGHT, 1.0)
-                high_wind_model = Ridge(alpha=15.0)
-                high_wind_model.fit(
-                    X_scaled_multi,
-                    Y_multi_train,
-                    sample_weight=sample_weights
-                )
-                print(
-                    f"Trained a high-wind Day 1-2 model with "
-                    f"{int(high_wind_mask.sum())} historical samples above "
-                    f"{HIGH_WIND_THRESHOLD_KT:.0f} KT weighted "
-                    f"{HIGH_WIND_SAMPLE_WEIGHT:.1f}x; it is selected only when "
-                    "the live deterministic NBM gust exceeds the threshold."
-                )
-            else:
-                print(
-                    f"Not enough historical samples above {HIGH_WIND_THRESHOLD_KT:.0f} KT "
-                    "to train the high-wind model; using the general model for all forecasts."
-                )
+            sample_weights = np.where(high_wind_mask, HIGH_WIND_SAMPLE_WEIGHT, 1.0)
+            high_wind_model = Ridge(alpha=15.0)
+            high_wind_model.fit(
+                X_scaled_multi,
+                Y_multi_train,
+                sample_weight=sample_weights
+            )
+            print(
+                f"Trained a high-wind Day 1-2 model in parallel with "
+                f"{int(high_wind_mask.sum())} historical samples where the "
+                f"deterministic or median NBM gust exceeds "
+                f"{HIGH_WIND_THRESHOLD_KT:.0f} KT; qualifying samples are "
+                f"weighted {HIGH_WIND_SAMPLE_WEIGHT:.1f}x."
+            )
     else:
         print("Not enough merged samples for a robust model. Check data overlap.")
 elif TRAINING_MODE:
@@ -515,6 +510,7 @@ if TRAINING_MODE and 'multi_model' in globals():
             if 'Deterministic_NBM_Gust' in df_multi_train.columns
             else None
         ),
+        median_column='Median (G24P5)',
         high_wind_threshold=HIGH_WIND_THRESHOLD_KT,
         high_wind_sample_weight=HIGH_WIND_SAMPLE_WEIGHT,
     )
@@ -838,8 +834,8 @@ for day_offset, label, fxx_range in [
             X_live_scaled = scaler_multi.transform(X_live)
             predicted_bias = multi_model.predict(X_live_scaled)
             high_wind_mask = (
-                df_predict_today['Deterministic_NBM_Gust'].to_numpy()
-                > HIGH_WIND_THRESHOLD_KT
+                (df_predict_today['Deterministic_NBM_Gust'].to_numpy() > HIGH_WIND_THRESHOLD_KT)
+                | (df_predict_today['Median (G24P5)'].to_numpy(dtype=float) > HIGH_WIND_THRESHOLD_KT)
             )
             if high_wind_model is not None and high_wind_mask.any():
                 predicted_bias[high_wind_mask] = high_wind_model.predict(
@@ -847,7 +843,7 @@ for day_offset, label, fxx_range in [
                 )
                 print(
                     f"Using the high-wind model for {int(high_wind_mask.sum())} "
-                    f"station(s) with deterministic NBM gusts above "
+                    f"station(s) where the deterministic or median NBM gust is above "
                     f"{HIGH_WIND_THRESHOLD_KT:.0f} KT."
                 )
 

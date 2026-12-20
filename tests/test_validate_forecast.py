@@ -427,6 +427,42 @@ class QdmCalibrationTests(unittest.TestCase):
         )
         self.assertEqual(sorted(calibrated), calibrated)
 
+    def test_median_only_scenario_uses_high_wind_calibration(self):
+        rows = []
+        stations = ('BTV', 'RUT', 'MPV', 'SLK')
+        for day in range(40):
+            date_value = (date(2026, 1, 1) + timedelta(days=day)).isoformat()
+            for station in stations:
+                median = 26.0
+                raw = [18.0, 22.0, median, 30.0, 34.0]
+                observed = 28.0
+                row = {
+                    'Date': date_value,
+                    'Station': station,
+                    'feature': median,
+                    'Deterministic_NBM_Gust': 20.0,
+                    'Median (G24P5)': median,
+                    'Observed_Peak_Gust_KT': observed,
+                }
+                for index, percentile in enumerate(PERCENTILES):
+                    row[percentile] = raw[index]
+                    row[f'Bias_{percentile}'] = observed - raw[index]
+                rows.append(row)
+
+        calibration = fit_qdm_calibration(
+            pd.DataFrame(rows),
+            ['feature'],
+            [f'Bias_{percentile}' for percentile in PERCENTILES],
+            list(PERCENTILES),
+            deterministic_column='Deterministic_NBM_Gust',
+            median_column='Median (G24P5)',
+            high_wind_threshold=25.0,
+            high_wind_sample_weight=2.0,
+        )
+
+        self.assertIsNotNone(calibration['pooled'])
+        self.assertGreater(calibration['oof_samples'], 0)
+
 
 class Day3RRFSModelTests(unittest.TestCase):
     def make_training_frame(self, days=50):

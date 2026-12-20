@@ -84,11 +84,12 @@ python -m scripts.render_forecast_report \
   --verification-json verification-history.json
 ```
 
-The script fetches historical NBM, IEM, and HRRR data for the last 21 calendar
+The script fetches historical NBM, IEM, and HRRR data for the last 30 calendar
 days in the current and previous five years to train its Day 1–2 correction
-model. When a live deterministic NBM gust exceeds 25 kt, the forecast uses a
-separate Day 1–2 model that gives twice the weight to historical cases above
-that threshold; otherwise it uses the general model. Day 3 uses the NBM
+model. When the live deterministic or median NBM gust exceeds 25 kt, the
+forecast uses a separate Day 1–2 model that gives twice the weight to
+historical cases meeting the same deterministic-or-median condition; otherwise
+it uses the general model. Day 3 uses the NBM
 deterministic gust from the NBE bulletin and percentiles from NBP, with RRFS
 F49–F72 peak gusts as a candidate model feature. RRFS-era NBM, RRFS, and
 observed data are cached in the trained model bundle and extended from the

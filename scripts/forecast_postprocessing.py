@@ -169,6 +169,7 @@ def fit_qdm_calibration(
     high_wind_threshold=None,
     high_wind_sample_weight=2.0,
     ridge_alpha=15.0,
+    median_column=None,
 ):
     """Fit QDM references from expanding-window, out-of-sample model forecasts."""
     if frame.empty:
@@ -203,30 +204,34 @@ def fit_qdm_calibration(
         model.fit(scaled_train, biases[train_mask])
         fold_predictions = model.predict(scaled_test)
 
-        if (
-            deterministic_column is not None
-            and high_wind_threshold is not None
-            and deterministic_column in work.columns
-        ):
-            deterministic = work[deterministic_column].to_numpy(dtype=float)
-            high_wind_train = deterministic[train_mask] > high_wind_threshold
-            if int(high_wind_train.sum()) > 10:
-                weights = np.where(
-                    high_wind_train,
-                    high_wind_sample_weight,
-                    1.0,
+        if high_wind_threshold is not None:
+            high_wind_train = np.zeros(int(train_mask.sum()), dtype=bool)
+            high_wind_test = np.zeros(int(test_mask.sum()), dtype=bool)
+
+            if deterministic_column is not None and deterministic_column in work.columns:
+                deterministic = work[deterministic_column].to_numpy(dtype=float)
+                high_wind_train |= deterministic[train_mask] > high_wind_threshold
+                high_wind_test |= deterministic[test_mask] > high_wind_threshold
+            if median_column is not None and median_column in work.columns:
+                median = work[median_column].to_numpy(dtype=float)
+                high_wind_train |= median[train_mask] > high_wind_threshold
+                high_wind_test |= median[test_mask] > high_wind_threshold
+
+            weights = np.where(
+                high_wind_train,
+                high_wind_sample_weight,
+                1.0,
+            )
+            high_wind_model = Ridge(alpha=ridge_alpha)
+            high_wind_model.fit(
+                scaled_train,
+                biases[train_mask],
+                sample_weight=weights,
+            )
+            if high_wind_test.any():
+                fold_predictions[high_wind_test] = high_wind_model.predict(
+                    scaled_test[high_wind_test]
                 )
-                high_wind_model = Ridge(alpha=ridge_alpha)
-                high_wind_model.fit(
-                    scaled_train,
-                    biases[train_mask],
-                    sample_weight=weights,
-                )
-                high_wind_test = deterministic[test_mask] > high_wind_threshold
-                if high_wind_test.any():
-                    fold_predictions[high_wind_test] = high_wind_model.predict(
-                        scaled_test[high_wind_test]
-                    )
 
         oof_biases[test_mask] = fold_predictions
 

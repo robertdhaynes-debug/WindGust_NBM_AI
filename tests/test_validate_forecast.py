@@ -589,7 +589,15 @@ class RenderForecastReportTests(unittest.TestCase):
 
     def test_writes_html_csv_and_json_for_valid_forecast(self):
         payload = make_forecast_payload()
-        payload['forecasts'][0]['Extra <field>'] = '<script>alert(1)</script>'
+        forecast_row = payload['forecasts'][0]
+        forecast_row['Extra <field>'] = '<script>alert(1)</script>'
+        for percentile, adjusted, raw in zip(
+            PERCENTILES,
+            (12.0, 14.0, 16.0, 18.0, 20.0),
+            (8.0, 9.0, 10.0, 11.0, 12.0),
+        ):
+            forecast_row[f'AI_Adjusted_{percentile}_KT'] = adjusted
+            forecast_row[f'Raw_{percentile}_KT'] = raw
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output_dir = Path(temp_dir)
@@ -603,12 +611,31 @@ class RenderForecastReportTests(unittest.TestCase):
             self.assertEqual(18, report.count('class="station-card"'))
             self.assertIn('Deterministic gust', report)
             self.assertIn('Probabilistic gust', report)
-            self.assertIn('AI-adjusted 10th to 90th percentile range', report)
             self.assertEqual(18, report.count('aria-label="NBM deterministic gusts in knots"'))
             self.assertNotIn('RRFS F53', report)
             self.assertNotIn('class="deterministic-bar rrfs"', report)
-            self.assertEqual(18, report.count('aria-label="AI-adjusted 10th to 90th'))
-            self.assertIn('Raw 10.0 kt', report)
+            self.assertEqual(
+                18,
+                report.count(
+                    'aria-label="AI-adjusted (ML) 10th to 90th percentile range and median"'
+                ),
+            )
+            self.assertEqual(
+                18,
+                report.count(
+                    'aria-label="NBM 10th to 90th percentile range and median"'
+                ),
+            )
+            self.assertIn(
+                '<div class="percentile-tile ai_adjusted">'
+                '<span>10th</span><strong>12.0 kt</strong></div>',
+                report,
+            )
+            self.assertIn(
+                '<div class="percentile-tile raw">'
+                '<span>10th</span><strong>8.0 kt</strong></div>',
+                report,
+            )
             self.assertNotIn('Show all forecast values', report)
             self.assertNotIn('class="table-scroll"', report)
             self.assertNotIn('Extra &lt;field&gt;', report)

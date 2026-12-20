@@ -77,10 +77,9 @@ def _deterministic_chart(row):
     )
 
 
-def _probabilistic_chart(row):
+def _probabilistic_chart(row, prefix, label, axis_max):
     percentiles = ('10th', '25th', 'Median', '75th', '90th')
-    values = [row[f'AI_Adjusted_{percentile}_KT'] for percentile in percentiles]
-    axis_max = _axis_max(values)
+    values = [row[f'{prefix}_{percentile}_KT'] for percentile in percentiles]
     plot_x = 14
     plot_width = 332
     plot_top = 24
@@ -91,8 +90,9 @@ def _probabilistic_chart(row):
         for value in values
     ]
     return (
-        '<svg class="mini-chart" viewBox="0 0 360 78" role="img" '
-        'aria-label="AI-adjusted 10th to 90th percentile range and median">'
+        f'<svg class="mini-chart percentile-chart {prefix.lower()}" '
+        'viewBox="0 0 360 78" role="img" '
+        f'aria-label="{html.escape(label)} 10th to 90th percentile range and median">'
         f'{ticks}'
         f'<line class="percentile-range" x1="{x_values[0]:.1f}" '
         f'x2="{x_values[4]:.1f}" y1="37" y2="37"/>'
@@ -101,6 +101,32 @@ def _probabilistic_chart(row):
         f'<line class="percentile-median" x1="{x_values[2]:.1f}" '
         f'x2="{x_values[2]:.1f}" y1="25" y2="49"/>'
         '</svg>'
+    )
+
+
+def _probabilistic_series(row, prefix, label, axis_max):
+    return (
+        '<div class="percentile-series">'
+        f'<h5>{html.escape(label)}</h5>'
+        f'{_percentile_tiles(row, prefix)}'
+        f'{_probabilistic_chart(row, prefix, label, axis_max)}'
+        '</div>'
+    )
+
+
+def _probabilistic_charts(row):
+    percentiles = ('10th', '25th', 'Median', '75th', '90th')
+    axis_max = _axis_max(
+        row[f'{prefix}_{percentile}_KT']
+        for prefix in ('AI_Adjusted', 'Raw')
+        for percentile in percentiles
+    )
+    return ''.join(
+        _probabilistic_series(row, prefix, label, axis_max)
+        for prefix, label in (
+            ('AI_Adjusted', 'AI-adjusted (ML)'),
+            ('Raw', 'NBM'),
+        )
     )
 
 
@@ -137,19 +163,17 @@ def _verification_chart(row):
     )
 
 
-def _percentile_tiles(row):
+def _percentile_tiles(row, prefix):
     tiles = []
     for percentile in ('10th', '25th', 'Median', '75th', '90th'):
-        adjusted = row[f'AI_Adjusted_{percentile}_KT']
-        raw = row[f'Raw_{percentile}_KT']
+        value = row[f'{prefix}_{percentile}_KT']
         median_class = ' percentile-median-tile' if percentile == 'Median' else ''
         tiles.append(
-            f'<div class="percentile-tile{median_class}">'
+            f'<div class="percentile-tile {prefix.lower()}{median_class}">'
             f'<span>{html.escape(percentile)}</span>'
-            f'<strong>{adjusted:.1f}</strong>'
-            f'<small>Raw {raw:.1f} kt</small></div>'
+            f'<strong>{value:.1f} kt</strong></div>'
         )
-    return ''.join(tiles)
+    return f'<div class="percentile-grid">{"".join(tiles)}</div>'
 
 
 def _forecast_card(row):
@@ -163,10 +187,9 @@ def _forecast_card(row):
         '<p class="panel-note">Forecast values in knots (kt)</p>'
         f'{_deterministic_chart(row)}</section>'
         '<section class="data-panel"><h4>Probabilistic gust</h4>'
-        '<p class="panel-note">p10–p90 range · p25–p75 band · median tick</p>'
-        '<div class="percentile-grid">'
-        f'{_percentile_tiles(row)}</div>'
-        f'{_probabilistic_chart(row)}</section></div></article>'
+        '<p class="panel-note">Whiskers: p10–p90 · box: p25–p75 · tick: median</p>'
+        f'{_probabilistic_charts(row)}'
+        '</section></div></article>'
     )
 
 
@@ -404,12 +427,17 @@ def render_forecast_report(payload, output_dir, verification_archive=None):
     .percentile-tile {{ display: flex; min-width: 0; flex-direction: column; align-items: center; gap: .2rem; padding: .45rem .15rem; border: 1px solid #33415588; border-radius: .45rem; background: #02061766; }}
     .percentile-tile span, .verification-value span {{ color: #94a3b8; font-size: .58rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }}
     .percentile-tile strong {{ color: #cbd5e1; font-family: ui-monospace, monospace; font-size: .82rem; }}
-    .percentile-tile small {{ color: #64748b; font-family: ui-monospace, monospace; font-size: .55rem; white-space: nowrap; }}
+    .percentile-series {{ margin-top: .55rem; }}
+    .percentile-series h5 {{ margin: 0; color: #94a3b8; font-size: .65rem; font-weight: 800; }}
+    .percentile-tile.raw {{ border-color: #7c3aed55; }}
+    .percentile-tile.raw strong {{ color: #c4b5fd; }}
     .percentile-median-tile {{ border-color: #0e749066; background: #082f4966; }}
     .percentile-median-tile span {{ color: #38bdf8; }}
     .percentile-median-tile strong {{ color: #fff; }}
     .percentile-range {{ stroke: #38bdf8; stroke-width: 2.5; }}
     .percentile-box {{ fill: #14b8a6; fill-opacity: .5; }}
+    .percentile-chart.raw .percentile-range {{ stroke: #a78bfa; }}
+    .percentile-chart.raw .percentile-box {{ fill: #8b5cf6; }}
     .percentile-median {{ stroke: #f8fafc; stroke-width: 2; }}
     .empty-note {{ margin: 0; padding: .7rem; color: #fbbf24; font-size: .78rem; }}
     .verification-list {{ gap: .7rem; }}

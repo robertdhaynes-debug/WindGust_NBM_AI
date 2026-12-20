@@ -167,6 +167,7 @@ def fit_qdm_calibration(
     raw_quantile_columns,
     deterministic_column=None,
     high_wind_threshold=None,
+    high_wind_median_threshold=None,
     high_wind_sample_weight=2.0,
     ridge_alpha=15.0,
     median_column=None,
@@ -210,12 +211,17 @@ def fit_qdm_calibration(
 
             if deterministic_column is not None and deterministic_column in work.columns:
                 deterministic = work[deterministic_column].to_numpy(dtype=float)
-                high_wind_train |= deterministic[train_mask] > high_wind_threshold
-                high_wind_test |= deterministic[test_mask] > high_wind_threshold
+                high_wind_train |= deterministic[train_mask] >= high_wind_threshold
+                high_wind_test |= deterministic[test_mask] >= high_wind_threshold
             if median_column is not None and median_column in work.columns:
                 median = work[median_column].to_numpy(dtype=float)
-                high_wind_train |= median[train_mask] > high_wind_threshold
-                high_wind_test |= median[test_mask] > high_wind_threshold
+                median_threshold = (
+                    high_wind_median_threshold
+                    if high_wind_median_threshold is not None
+                    else high_wind_threshold
+                )
+                high_wind_train |= median[train_mask] > median_threshold
+                high_wind_test |= median[test_mask] > median_threshold
 
             weights = np.where(
                 high_wind_train,

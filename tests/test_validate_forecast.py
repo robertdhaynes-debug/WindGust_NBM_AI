@@ -433,9 +433,9 @@ class QdmCalibrationTests(unittest.TestCase):
         for day in range(40):
             date_value = (date(2026, 1, 1) + timedelta(days=day)).isoformat()
             for station in stations:
-                median = 26.0
-                raw = [18.0, 22.0, median, 30.0, 34.0]
-                observed = 28.0
+                median = 36.0
+                raw = [18.0, 22.0, median, 42.0, 46.0]
+                observed = 38.0
                 row = {
                     'Date': date_value,
                     'Station': station,
@@ -457,6 +457,7 @@ class QdmCalibrationTests(unittest.TestCase):
             deterministic_column='Deterministic_NBM_Gust',
             median_column='Median (G24P5)',
             high_wind_threshold=25.0,
+            high_wind_median_threshold=35.0,
             high_wind_sample_weight=2.0,
         )
 
@@ -514,6 +515,7 @@ class Day3RRFSModelTests(unittest.TestCase):
             validation['rrfs_pinball'],
             validation['nbm_only_pinball'],
         )
+        self.assertEqual(6, model_bundle['model'].coef_.shape[0])
         self.assertEqual('RRFS_Peak_Gust_KT', model_bundle['features'][-1])
         saved_bundle = make_model_bundle()
         saved_bundle['day3_rrfs'] = model_bundle

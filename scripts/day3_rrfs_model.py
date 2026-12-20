@@ -33,7 +33,11 @@ def _fit_model(frame, feature_columns, bias_columns):
 
 def _forecast_quantiles(frame, biases, raw_quantile_columns, calibration):
     raw = frame[raw_quantile_columns].to_numpy(dtype=float)
-    adjusted = np.maximum(0.0, raw + np.clip(biases, -12.0, 12.0))
+    percentile_biases = biases[:, :raw.shape[1]]
+    adjusted = np.maximum(
+        0.0,
+        raw + np.clip(percentile_biases, -12.0, 12.0),
+    )
     return np.asarray([
         apply_qdm_calibration(
             forecast,
@@ -51,8 +55,31 @@ def fit_validated_day3_rrfs_model(
     nbm_features,
     bias_columns,
     raw_quantile_columns,
+    deterministic_bias_column=None,
 ):
     """Return an RRFS model only if a chronological holdout beats NBM alone."""
+    if deterministic_bias_column is None:
+        deterministic_bias_column = 'Bias_Deterministic_NBM_Gust'
+
+    if (
+        deterministic_bias_column not in training_frame.columns
+        and 'Deterministic_NBM_Gust' in training_frame.columns
+    ):
+        training_frame = training_frame.copy()
+        training_frame[deterministic_bias_column] = (
+            training_frame['Observed_Peak_Gust_KT'].astype(float)
+            - training_frame['Deterministic_NBM_Gust'].astype(float)
+        )
+    if (
+        deterministic_bias_column not in baseline_frame.columns
+        and 'Deterministic_NBM_Gust' in baseline_frame.columns
+    ):
+        baseline_frame = baseline_frame.copy()
+        baseline_frame[deterministic_bias_column] = (
+            baseline_frame['Observed_Peak_Gust_KT'].astype(float)
+            - baseline_frame['Deterministic_NBM_Gust'].astype(float)
+        )
+
     feature_columns = [*nbm_features, RRFS_FEATURE]
     required = [
         'Date',
@@ -60,6 +87,7 @@ def fit_validated_day3_rrfs_model(
         'Observed_Peak_Gust_KT',
         *feature_columns,
         *bias_columns,
+        deterministic_bias_column,
         *raw_quantile_columns,
     ]
     frame = training_frame.dropna(subset=required).copy()
@@ -88,6 +116,7 @@ def fit_validated_day3_rrfs_model(
         'Date',
         *nbm_features,
         *bias_columns,
+        deterministic_bias_column,
         *raw_quantile_columns,
     ]
     baseline = baseline_frame.copy()
@@ -104,10 +133,11 @@ def fit_validated_day3_rrfs_model(
             'validation_dates': len(validation_dates),
         }
 
+    model_bias_columns = [*bias_columns, deterministic_bias_column]
     baseline_model, baseline_scaler = _fit_model(
         baseline_train,
         nbm_features,
-        bias_columns,
+        model_bias_columns,
     )
     baseline_calibration = fit_qdm_calibration(
         baseline_train,
@@ -118,7 +148,7 @@ def fit_validated_day3_rrfs_model(
     rrfs_model, rrfs_scaler = _fit_model(
         train,
         feature_columns,
-        bias_columns,
+        model_bias_columns,
     )
     rrfs_calibration = fit_qdm_calibration(
         train,
@@ -163,7 +193,11 @@ def fit_validated_day3_rrfs_model(
         validation_result['reason'] = 'RRFS model did not improve held-out pinball score'
         return None, validation_result
 
-    model, scaler = _fit_model(frame, feature_columns, bias_columns)
+    model, scaler = _fit_model(
+        frame,
+        feature_columns,
+        model_bias_columns,
+    )
     calibration = fit_qdm_calibration(
         frame,
         feature_columns,

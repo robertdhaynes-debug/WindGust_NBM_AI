@@ -92,7 +92,8 @@ station_coords = {
     'PBG': (44.65, -73.47)
 }
 RRFS_ARCHIVE_START = datetime(2026, 8, 15, tzinfo=timezone.utc).date()
-HIGH_WIND_THRESHOLD_KT = 25.0
+HIGH_WIND_DETERMINISTIC_THRESHOLD_KT = 25.0
+HIGH_WIND_MEDIAN_THRESHOLD_KT = 35.0
 HIGH_WIND_SAMPLE_WEIGHT = 2.0
 
 # Dynamically define the target calendar window with 00-04z check
@@ -455,12 +456,20 @@ if (
     # Calculate target biases
     for pct in targets:
         df_multi_train[f'Bias_{pct}'] = df_multi_train['Observed_Peak_Gust_KT'] - df_multi_train[pct].astype(float)
-
-    df_multi_train = df_multi_train.dropna(subset=features_to_use + [f'Bias_{pct}' for pct in targets])
+    multi_output_bias_columns = [f'Bias_{pct}' for pct in targets]
+    if 'Deterministic_NBM_Gust' in df_multi_train.columns:
+        df_multi_train['Bias_Deterministic_NBM_Gust'] = (
+            df_multi_train['Observed_Peak_Gust_KT']
+            - df_multi_train['Deterministic_NBM_Gust'].astype(float)
+        )
+        multi_output_bias_columns.append('Bias_Deterministic_NBM_Gust')
+    df_multi_train = df_multi_train.dropna(
+        subset=features_to_use + multi_output_bias_columns
+    )
     training_summary['day1_2_samples'] = len(df_multi_train)
 
     X_multi_train = df_multi_train[features_to_use].values
-    Y_multi_train = df_multi_train[[f'Bias_{pct}' for pct in targets]].values
+    Y_multi_train = df_multi_train[multi_output_bias_columns].values
 
     print(f"Merged expanded training dataset contains: {len(df_multi_train)} samples!")
 
@@ -477,8 +486,8 @@ if (
         high_wind_model = None
         if 'Deterministic_NBM_Gust' in df_multi_train.columns:
             high_wind_mask = (
-                (df_multi_train['Deterministic_NBM_Gust'] > HIGH_WIND_THRESHOLD_KT)
-                | (df_multi_train['Median (G24P5)'].astype(float) > HIGH_WIND_THRESHOLD_KT)
+                (df_multi_train['Deterministic_NBM_Gust'] >= HIGH_WIND_DETERMINISTIC_THRESHOLD_KT)
+                | (df_multi_train['Median (G24P5)'].astype(float) > HIGH_WIND_MEDIAN_THRESHOLD_KT)
             ).to_numpy()
             sample_weights = np.where(high_wind_mask, HIGH_WIND_SAMPLE_WEIGHT, 1.0)
             high_wind_model = Ridge(alpha=15.0)
@@ -490,8 +499,9 @@ if (
             print(
                 f"Trained a high-wind Day 1-2 model in parallel with "
                 f"{int(high_wind_mask.sum())} historical samples where the "
-                f"deterministic or median NBM gust exceeds "
-                f"{HIGH_WIND_THRESHOLD_KT:.0f} KT; qualifying samples are "
+                f"deterministic NBM gust is at least "
+                f"{HIGH_WIND_DETERMINISTIC_THRESHOLD_KT:.0f} KT or the median "
+                f"exceeds {HIGH_WIND_MEDIAN_THRESHOLD_KT:.0f} KT; qualifying samples are "
                 f"weighted {HIGH_WIND_SAMPLE_WEIGHT:.1f}x."
             )
     else:
@@ -511,7 +521,8 @@ if TRAINING_MODE and 'multi_model' in globals():
             else None
         ),
         median_column='Median (G24P5)',
-        high_wind_threshold=HIGH_WIND_THRESHOLD_KT,
+        high_wind_threshold=HIGH_WIND_DETERMINISTIC_THRESHOLD_KT,
+        high_wind_median_threshold=HIGH_WIND_MEDIAN_THRESHOLD_KT,
         high_wind_sample_weight=HIGH_WIND_SAMPLE_WEIGHT,
     )
     if day1_qdm_calibration['pooled'] is None:
@@ -556,16 +567,24 @@ if not df_nbm_day3_multi.empty and not df_obs_multi.empty:
             df_day3_train[f'Bias_{pct}'] = (
                 df_day3_train['Observed_Peak_Gust_KT'] - df_day3_train[pct].astype(float)
             )
-
         day3_bias_columns = [f'Bias_{pct}' for pct in day3_targets]
-        df_day3_train = df_day3_train.dropna(subset=day3_features + day3_bias_columns)
+        day3_output_bias_columns = list(day3_bias_columns)
+        if 'Deterministic_NBM_Gust' in df_day3_train.columns:
+            df_day3_train['Bias_Deterministic_NBM_Gust'] = (
+                df_day3_train['Observed_Peak_Gust_KT']
+                - df_day3_train['Deterministic_NBM_Gust'].astype(float)
+            )
+            day3_output_bias_columns.append('Bias_Deterministic_NBM_Gust')
+        df_day3_train = df_day3_train.dropna(
+            subset=day3_features + day3_output_bias_columns
+        )
 
 training_summary['day3_samples'] = len(df_day3_train) if TRAINING_MODE else 0
 if TRAINING_MODE:
     print(f"Lead-matched Day 3 NBM training samples: {len(df_day3_train)}")
     if len(df_day3_train) > 10:
         X_day3_train = df_day3_train[day3_features].values
-        Y_day3_train = df_day3_train[day3_bias_columns].values
+        Y_day3_train = df_day3_train[day3_output_bias_columns].values
         day3_scaler = StandardScaler()
         X_day3_scaled = day3_scaler.fit_transform(X_day3_train)
         day3_model = Ridge(alpha=15.0)
@@ -582,7 +601,10 @@ if not df_day3_train.empty:
         day3_validation_scaler = StandardScaler()
         X_pre_rrfs = day3_validation_scaler.fit_transform(df_day3_pre_rrfs[day3_features].values)
         day3_validation_model = Ridge(alpha=15.0)
-        day3_validation_model.fit(X_pre_rrfs, df_day3_pre_rrfs[day3_bias_columns].values)
+        day3_validation_model.fit(
+            X_pre_rrfs,
+            df_day3_pre_rrfs[day3_output_bias_columns].values,
+        )
 
 if TRAINING_MODE and day3_model is not None:
     day3_qdm_calibration = fit_qdm_calibration(
@@ -834,8 +856,8 @@ for day_offset, label, fxx_range in [
             X_live_scaled = scaler_multi.transform(X_live)
             predicted_bias = multi_model.predict(X_live_scaled)
             high_wind_mask = (
-                (df_predict_today['Deterministic_NBM_Gust'].to_numpy() > HIGH_WIND_THRESHOLD_KT)
-                | (df_predict_today['Median (G24P5)'].to_numpy(dtype=float) > HIGH_WIND_THRESHOLD_KT)
+                (df_predict_today['Deterministic_NBM_Gust'].to_numpy() >= HIGH_WIND_DETERMINISTIC_THRESHOLD_KT)
+                | (df_predict_today['Median (G24P5)'].to_numpy(dtype=float) > HIGH_WIND_MEDIAN_THRESHOLD_KT)
             )
             if high_wind_model is not None and high_wind_mask.any():
                 predicted_bias[high_wind_mask] = high_wind_model.predict(
@@ -843,8 +865,9 @@ for day_offset, label, fxx_range in [
                 )
                 print(
                     f"Using the high-wind model for {int(high_wind_mask.sum())} "
-                    f"station(s) where the deterministic or median NBM gust is above "
-                    f"{HIGH_WIND_THRESHOLD_KT:.0f} KT."
+                    f"station(s) where the deterministic NBM gust is at least "
+                    f"{HIGH_WIND_DETERMINISTIC_THRESHOLD_KT:.0f} KT or the median exceeds "
+                    f"{HIGH_WIND_MEDIAN_THRESHOLD_KT:.0f} KT."
                 )
 
             for idx, row in df_predict_today.iterrows():
@@ -870,7 +893,17 @@ for day_offset, label, fxx_range in [
                 corrected_10th, corrected_25th, corrected_med, corrected_75th, corrected_90th = (
                     corrected_quantiles
                 )
-                corrected_det = max(0.0, raw_det + np.clip(predicted_bias[idx, 2], -12.0, 12.0))
+                deterministic_bias_index = (
+                    5 if predicted_bias.shape[1] > 5 else 2
+                )
+                corrected_det = max(
+                    0.0,
+                    raw_det + np.clip(
+                        predicted_bias[idx, deterministic_bias_index],
+                        -12.0,
+                        12.0,
+                    ),
+                )
 
                 corrected_results.append({
                     'Station': station,
@@ -1127,10 +1160,18 @@ if not day3_rrfs_training.empty:
             day3_rrfs_training['Observed_Peak_Gust_KT'].astype(float)
             - day3_rrfs_training[target].astype(float)
         )
+    if 'Deterministic_NBM_Gust' in day3_rrfs_training.columns:
+        day3_rrfs_training['Bias_Deterministic_NBM_Gust'] = (
+            day3_rrfs_training['Observed_Peak_Gust_KT'].astype(float)
+            - day3_rrfs_training['Deterministic_NBM_Gust'].astype(float)
+        )
+    rrfs_output_columns = [f'Bias_{target}' for target in day3_targets]
+    if 'Bias_Deterministic_NBM_Gust' in day3_rrfs_training.columns:
+        rrfs_output_columns.append('Bias_Deterministic_NBM_Gust')
     day3_rrfs_training = day3_rrfs_training.dropna(
         subset=day3_features
         + ['RRFS_Peak_Gust_KT']
-        + [f'Bias_{target}' for target in day3_targets]
+        + rrfs_output_columns
     )
     training_summary['day3_rrfs_samples'] = len(day3_rrfs_training)
 
@@ -1148,6 +1189,7 @@ if TRAINING_MODE:
             day3_features,
             [f'Bias_{target}' for target in day3_targets],
             day3_targets,
+            'Bias_Deterministic_NBM_Gust',
         )
         if rrfs_model_bundle is not None:
             day3_rrfs_model = rrfs_model_bundle['model']
@@ -1421,8 +1463,16 @@ for station in target_stations:
                 result[f'RRFS_Nudged_{label}_KT'] = round(max(0.0, adjusted_percentiles[idx] + nudge), 1)
         raw_deterministic = float(row['Deterministic_NBM_Gust'])
         result['Raw_Det_Gust_KT'] = round(raw_deterministic, 1)
+        deterministic_bias_index = 5 if len(predicted_bias) > 5 else 2
         result['AI_Adjusted_Det_Gust_KT'] = round(
-            max(0.0, raw_deterministic + float(np.clip(predicted_bias[2], -12.0, 12.0)) + nudge),
+            max(
+                0.0,
+                raw_deterministic + float(np.clip(
+                    predicted_bias[deterministic_bias_index],
+                    -12.0,
+                    12.0,
+                )),
+            ),
             1,
         )
 
